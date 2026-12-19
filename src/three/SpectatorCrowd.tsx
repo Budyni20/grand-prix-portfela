@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { sampleTrack } from './trackMath';
@@ -99,7 +99,7 @@ function createCheckeredFlagTexture(): THREE.CanvasTexture {
  * - FIA trackside marshals in high-vis jackets waving green/checkered flags
  * - Organic proximity-reactive cheering & DSLR/smartphone camera flashes as F1 cars roar past!
  */
-export function SpectatorCrowd({
+export const SpectatorCrowd = memo(function SpectatorCrowd({
   curve,
   grandstands,
   roadHalfWidth,
@@ -119,6 +119,8 @@ export function SpectatorCrowd({
 
   const checkeredFlagTex = useMemo(() => createCheckeredFlagTexture(), []);
   const dummy = useMemo(() => new THREE.Object3D(), []);
+  const crowdAccumRef = useRef(0);
+  const wasActiveRef = useRef<Uint8Array | null>(null);
 
   // Build deterministic spectator, trackside fan, pit-wall engineer, marshal & flash placements
   const { people, cheererIndices, flashes, marshals } = useMemo(() => {
@@ -171,7 +173,7 @@ export function SpectatorCrowd({
       const trackYaw = Math.atan2(-s.tangent.x, -s.tangent.z);
       // Local +X points along s.right; left grandstands (side=-1) face +X (yaw + PI/2), right (side=+1) face -X (yaw - PI/2)
       const facingYaw = trackYaw + (gs.side === -1 ? Math.PI / 2 : -Math.PI / 2);
-      const seatCount = Math.floor(gs.length / 1.05);
+      const seatCount = Math.floor(gs.length / 1.75);
 
       for (let tier = 0; tier < 5; tier++) {
         const lateralDist = roadHalfWidth + 10.6 + tier * 1.38;
@@ -207,13 +209,13 @@ export function SpectatorCrowd({
 
     // 2. Standing Trackside Fan Zones right behind the FIA catch-fences along corners & straights
     const fanZones: Array<{ uStart: number; uEnd: number; side: -1 | 1; count: number }> = [
-      { uStart: 0.11, uEnd: 0.19, side: -1, count: 34 },
-      { uStart: 0.24, uEnd: 0.34, side: -1, count: 38 },
-      { uStart: 0.26, uEnd: 0.34, side: 1, count: 24 },
-      { uStart: 0.44, uEnd: 0.53, side: -1, count: 36 },
-      { uStart: 0.59, uEnd: 0.68, side: -1, count: 34 },
-      { uStart: 0.75, uEnd: 0.85, side: -1, count: 38 },
-      { uStart: 0.88, uEnd: 0.96, side: -1, count: 32 },
+      { uStart: 0.11, uEnd: 0.19, side: -1, count: 16 },
+      { uStart: 0.24, uEnd: 0.34, side: -1, count: 18 },
+      { uStart: 0.26, uEnd: 0.34, side: 1, count: 12 },
+      { uStart: 0.44, uEnd: 0.53, side: -1, count: 18 },
+      { uStart: 0.59, uEnd: 0.68, side: -1, count: 16 },
+      { uStart: 0.75, uEnd: 0.85, side: -1, count: 18 },
+      { uStart: 0.88, uEnd: 0.96, side: -1, count: 16 },
     ];
 
     for (const zone of fanZones) {
@@ -286,18 +288,62 @@ export function SpectatorCrowd({
     };
   }, [curve, grandstands, roadHalfWidth]);
 
-  // Initialize static instance colors once
+  // Initialize static instance colors AND base rest matrices once (never re-upload static legs!)
   useEffect(() => {
     if (!legsMeshRef.current || !torsoMeshRef.current || !headMeshRef.current || !capMeshRef.current) {
       return;
     }
+
+    wasActiveRef.current = new Uint8Array(people.length);
 
     people.forEach((p, i) => {
       legsMeshRef.current!.setColorAt(i, p.pantsColor);
       torsoMeshRef.current!.setColorAt(i, p.jacketColor);
       headMeshRef.current!.setColorAt(i, p.skinColor);
       capMeshRef.current!.setColorAt(i, p.capColor);
+
+      const baseLegH = p.seated ? 0.42 : 0.76;
+      const yGround = p.basePos.y;
+
+      // Static legs / lower body (uploaded once)
+      dummy.position.set(p.basePos.x, yGround + baseLegH * 0.5 * p.heightScale, p.basePos.z);
+      dummy.rotation.set(0, p.facingYaw, 0);
+      dummy.scale.set(p.widthScale, baseLegH * p.heightScale, p.widthScale);
+      dummy.updateMatrix();
+      legsMeshRef.current!.setMatrixAt(i, dummy.matrix);
+
+      // Rest torso
+      const torsoY = yGround + (baseLegH + 0.34) * p.heightScale;
+      dummy.position.set(p.basePos.x, torsoY, p.basePos.z);
+      dummy.rotation.set(0, p.facingYaw, 0);
+      dummy.scale.set(p.widthScale, p.heightScale, p.widthScale);
+      dummy.updateMatrix();
+      torsoMeshRef.current!.setMatrixAt(i, dummy.matrix);
+
+      // Rest head
+      const headY = torsoY + 0.41 * p.heightScale;
+      dummy.position.set(p.basePos.x, headY, p.basePos.z);
+      dummy.rotation.set(0, p.facingYaw, 0);
+      dummy.scale.setScalar(p.heightScale);
+      dummy.updateMatrix();
+      headMeshRef.current!.setMatrixAt(i, dummy.matrix);
+
+      // Rest cap
+      if (p.hasCap) {
+        dummy.position.set(p.basePos.x, headY + 0.08 * p.heightScale, p.basePos.z);
+        dummy.rotation.set(0.08, p.facingYaw, 0);
+        dummy.scale.set(p.heightScale, p.heightScale, p.heightScale * 1.15);
+      } else {
+        dummy.scale.set(0, 0, 0);
+      }
+      dummy.updateMatrix();
+      capMeshRef.current!.setMatrixAt(i, dummy.matrix);
     });
+
+    legsMeshRef.current.instanceMatrix.needsUpdate = true;
+    torsoMeshRef.current.instanceMatrix.needsUpdate = true;
+    headMeshRef.current.instanceMatrix.needsUpdate = true;
+    capMeshRef.current.instanceMatrix.needsUpdate = true;
 
     if (legsMeshRef.current.instanceColor) legsMeshRef.current.instanceColor.needsUpdate = true;
     if (torsoMeshRef.current.instanceColor) torsoMeshRef.current.instanceColor.needsUpdate = true;
@@ -305,48 +351,62 @@ export function SpectatorCrowd({
     if (capMeshRef.current.instanceColor) capMeshRef.current.instanceColor.needsUpdate = true;
 
     if (armLMeshRef.current && armRMeshRef.current) {
+      dummy.scale.set(0, 0, 0);
+      dummy.updateMatrix();
       cheererIndices.forEach((personIdx, ci) => {
         const p = people[personIdx];
         armLMeshRef.current!.setColorAt(ci, p.jacketColor);
         armRMeshRef.current!.setColorAt(ci, p.jacketColor);
+        armLMeshRef.current!.setMatrixAt(ci, dummy.matrix);
+        armRMeshRef.current!.setMatrixAt(ci, dummy.matrix);
       });
+      armLMeshRef.current.instanceMatrix.needsUpdate = true;
+      armRMeshRef.current.instanceMatrix.needsUpdate = true;
       if (armLMeshRef.current.instanceColor) armLMeshRef.current.instanceColor.needsUpdate = true;
       if (armRMeshRef.current.instanceColor) armRMeshRef.current.instanceColor.needsUpdate = true;
     }
-  }, [people, cheererIndices]);
+  }, [people, cheererIndices, dummy]);
 
-  // Animate realistic crowd swaying, proximity cheering wave as F1 cars pass, camera flashes & FIA flags
-  useFrame((state) => {
+  // Animate nearby spectators, cheering arms, camera flashes & FIA flags at ~24Hz (zero 240Hz bottleneck!)
+  useFrame((state, delta) => {
+    crowdAccumRef.current += delta;
+    if (crowdAccumRef.current < 1 / 24) return;
+    crowdAccumRef.current = 0;
+
     const t = state.clock.elapsedTime;
     const carPos = leadCarPosRef.current;
     const finishing = isFinishingRef.current;
+    const wasActive = wasActiveRef.current;
 
-    if (legsMeshRef.current && torsoMeshRef.current && headMeshRef.current && capMeshRef.current) {
+    if (torsoMeshRef.current && headMeshRef.current && capMeshRef.current && wasActive) {
+      let anyUpdated = false;
       for (let i = 0; i < people.length; i++) {
         const p = people[i];
         const dx = p.basePos.x - carPos.x;
         const dz = p.basePos.z - carPos.z;
         const distSq = dx * dx + dz * dz;
+        const inRange = finishing || distSq < 2200;
 
-        // Proximity excitement: nearby spectators stand up slightly & cheer when the cars roar past!
+        if (!inRange) {
+          if (wasActive[i] === 0) continue;
+          wasActive[i] = 0;
+        } else {
+          wasActive[i] = 1;
+        }
+
+        anyUpdated = true;
         const proximity = distSq < 2200 ? Math.max(0, 1 - Math.sqrt(distSq) / 47) : 0;
         const excitement = finishing ? Math.max(proximity, 0.72) : proximity;
 
-        const bounce =
-          Math.abs(Math.sin(t * (p.bobSpeed + excitement * 4.2) + p.phase)) *
-          (0.025 + excitement * (p.isCheerer ? 0.2 : 0.09));
-        const sway = Math.sin(t * 1.3 + p.phase) * (0.04 + excitement * 0.08);
-        const standLift = p.seated ? excitement * 0.16 : 0;
+        const bounce = inRange
+          ? Math.abs(Math.sin(t * (p.bobSpeed + excitement * 4.2) + p.phase)) *
+            (0.025 + excitement * (p.isCheerer ? 0.2 : 0.09))
+          : 0;
+        const sway = inRange ? Math.sin(t * 1.3 + p.phase) * (0.04 + excitement * 0.08) : 0;
+        const standLift = p.seated && inRange ? excitement * 0.16 : 0;
 
         const baseLegH = p.seated ? 0.42 : 0.76;
         const yGround = p.basePos.y;
-
-        // Legs / lower body
-        dummy.position.set(p.basePos.x, yGround + baseLegH * 0.5 * p.heightScale, p.basePos.z);
-        dummy.rotation.set(0, p.facingYaw, 0);
-        dummy.scale.set(p.widthScale, baseLegH * p.heightScale, p.widthScale);
-        dummy.updateMatrix();
-        legsMeshRef.current.setMatrixAt(i, dummy.matrix);
 
         // Torso / Jacket
         const torsoY = yGround + (baseLegH + 0.34 + standLift + bounce) * p.heightScale;
@@ -371,17 +431,14 @@ export function SpectatorCrowd({
           dummy.scale.set(p.heightScale, p.heightScale, p.heightScale * 1.15);
           dummy.updateMatrix();
           capMeshRef.current.setMatrixAt(i, dummy.matrix);
-        } else {
-          dummy.scale.set(0, 0, 0);
-          dummy.updateMatrix();
-          capMeshRef.current.setMatrixAt(i, dummy.matrix);
         }
       }
 
-      legsMeshRef.current.instanceMatrix.needsUpdate = true;
-      torsoMeshRef.current.instanceMatrix.needsUpdate = true;
-      headMeshRef.current.instanceMatrix.needsUpdate = true;
-      capMeshRef.current.instanceMatrix.needsUpdate = true;
+      if (anyUpdated) {
+        torsoMeshRef.current.instanceMatrix.needsUpdate = true;
+        headMeshRef.current.instanceMatrix.needsUpdate = true;
+        capMeshRef.current.instanceMatrix.needsUpdate = true;
+      }
     }
 
     // Raised cheering arms on enthusiastic fans
@@ -498,17 +555,17 @@ export function SpectatorCrowd({
       </instancedMesh>
 
       <instancedMesh ref={torsoMeshRef} args={[undefined, undefined, people.length]} frustumCulled={false}>
-        <capsuleGeometry args={[0.21, 0.34, 4, 8]} />
+        <boxGeometry args={[0.4, 0.54, 0.26]} />
         <meshStandardMaterial roughness={0.82} metalness={0.05} />
       </instancedMesh>
 
       <instancedMesh ref={headMeshRef} args={[undefined, undefined, people.length]} frustumCulled={false}>
-        <sphereGeometry args={[0.145, 8, 8]} />
+        <sphereGeometry args={[0.145, 5, 4]} />
         <meshStandardMaterial roughness={0.78} metalness={0.02} />
       </instancedMesh>
 
       <instancedMesh ref={capMeshRef} args={[undefined, undefined, people.length]} frustumCulled={false}>
-        <cylinderGeometry args={[0.14, 0.155, 0.11, 8]} />
+        <cylinderGeometry args={[0.14, 0.155, 0.11, 5]} />
         <meshStandardMaterial roughness={0.85} metalness={0.04} />
       </instancedMesh>
 
@@ -608,4 +665,4 @@ export function SpectatorCrowd({
       ))}
     </group>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { Suspense, useMemo, useRef } from 'react';
+import { memo, Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Stars, Text } from '@react-three/drei';
 import * as THREE from 'three';
@@ -23,7 +23,7 @@ interface TrackEnvironmentProps {
 }
 
 const ROAD_HALF_WIDTH = 6.2;
-const SEGMENTS = 320;
+const SEGMENTS = 180;
 
 /**
  * Generates high-resolution wet night asphalt PBR maps (diffuse + roughness/bump).
@@ -301,7 +301,7 @@ const GRANDSTAND_SPECS: GrandstandPlacement[] = [
   { u: 0.91, side: -1, length: 26 },
 ];
 
-export function TrackEnvironment({
+export const TrackEnvironment = memo(function TrackEnvironment({
   curve,
   stepFloatRef,
   leadCarPosRef,
@@ -309,6 +309,11 @@ export function TrackEnvironment({
   activeGateDisplay,
 }: TrackEnvironmentProps) {
   const startLightsRef = useRef<Array<THREE.MeshStandardMaterial | null>>([null, null, null, null, null]);
+  const fenceInstRef = useRef<THREE.InstancedMesh>(null);
+  const lightPoleInstRef = useRef<THREE.InstancedMesh>(null);
+  const lightHeadInstRef = useRef<THREE.InstancedMesh>(null);
+  const skylineBodyInstRef = useRef<THREE.InstancedMesh>(null);
+  const skylineRoofInstRef = useRef<THREE.InstancedMesh>(null);
 
   const asphalt = useMemo(() => createAsphaltTextures(), []);
   const curbTex = useMemo(() => createCurbTexture(), []);
@@ -464,45 +469,101 @@ export function TrackEnvironment({
     };
   }, [curve]);
 
+  // Populate GPU-instanced static scenery once (replaces ~350 individual draw calls with 5!)
+  useEffect(() => {
+    const obj = new THREE.Object3D();
+
+    if (fenceInstRef.current) {
+      fencePosts.forEach((fp, idx) => {
+        obj.position.set(fp.pos.x, fp.pos.y + 1.55, fp.pos.z);
+        obj.rotation.set(0, fp.yaw, 0);
+        obj.scale.set(1, 1, 1);
+        obj.updateMatrix();
+        fenceInstRef.current!.setMatrixAt(idx, obj.matrix);
+      });
+      fenceInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (lightPoleInstRef.current && lightHeadInstRef.current) {
+      const poleMat = new THREE.Matrix4();
+      const headLocal = new THREE.Matrix4();
+      const parentObj = new THREE.Object3D();
+      const childObj = new THREE.Object3D();
+
+      stadiumLights.forEach((sl, idx) => {
+        parentObj.position.copy(sl.pos);
+        parentObj.rotation.set(0, sl.yaw, 0);
+        parentObj.scale.set(1, 1, 1);
+        parentObj.updateMatrix();
+
+        childObj.position.set(0, 7.8, 0);
+        childObj.rotation.set(0, 0, 0);
+        childObj.scale.set(1, 1, 1);
+        childObj.updateMatrix();
+        poleMat.multiplyMatrices(parentObj.matrix, childObj.matrix);
+        lightPoleInstRef.current!.setMatrixAt(idx, poleMat);
+
+        childObj.position.set(-sl.side * 1.15, 15.1, 0);
+        childObj.rotation.set(0, 0, sl.side * 0.42);
+        childObj.scale.set(1, 1, 1);
+        childObj.updateMatrix();
+        headLocal.multiplyMatrices(parentObj.matrix, childObj.matrix);
+        lightHeadInstRef.current!.setMatrixAt(idx, headLocal);
+      });
+      lightPoleInstRef.current.instanceMatrix.needsUpdate = true;
+      lightHeadInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    if (skylineBodyInstRef.current && skylineRoofInstRef.current) {
+      skylineBuildings.forEach((b, idx) => {
+        obj.position.set(b.x, b.h / 2 - 0.8, b.z);
+        obj.rotation.set(0, 0, 0);
+        obj.scale.set(b.w, b.h, b.d);
+        obj.updateMatrix();
+        skylineBodyInstRef.current!.setMatrixAt(idx, obj.matrix);
+
+        obj.position.set(b.x, b.h - 0.45, b.z);
+        obj.rotation.set(0, 0, 0);
+        obj.scale.set(b.w + 0.3, 0.7, b.d + 0.3);
+        obj.updateMatrix();
+        skylineRoofInstRef.current!.setMatrixAt(idx, obj.matrix);
+      });
+      skylineBodyInstRef.current.instanceMatrix.needsUpdate = true;
+      skylineRoofInstRef.current.instanceMatrix.needsUpdate = true;
+    }
+  }, [fencePosts, stadiumLights, skylineBuildings]);
+
   // Animate authentic F1 5-Red-Lights countdown on Start Grid (step = 0)
   useFrame((state) => {
-    const t = state.clock.elapsedTime;
     const step = stepFloatRef.current;
-
-    const litCount = step < 0.08 ? Math.floor((t * 1.15) % 6) : 0;
+    if (step >= 0.08) return;
+    const t = state.clock.elapsedTime;
+    const litCount = Math.floor((t * 1.15) % 6);
     startLightsRef.current.forEach((mat, idx) => {
       if (!mat) return;
-      if (step >= 0.08) {
-        mat.color.set('#18181B');
-        mat.emissive.set('#000000');
-        mat.emissiveIntensity = 0;
-      } else {
-        const isLit = idx < litCount;
-        mat.color.set(isLit ? '#EF4444' : '#261419');
-        mat.emissive.set('#FF1E2D');
-        mat.emissiveIntensity = isLit ? 3.2 : 0.05;
-      }
+      const isLit = idx < litCount;
+      mat.color.set(isLit ? '#EF4444' : '#261419');
+      mat.emissive.set('#FF1E2D');
+      mat.emissiveIntensity = isLit ? 3.2 : 0.05;
     });
   });
 
   return (
     <group>
-      {/* Subtle night starfield */}
-      <Stars radius={340} depth={85} count={1400} factor={2.7} saturation={0.1} fade speed={0.15} />
+      {/* Subtle static night starfield (zero per-frame animation cost) */}
+      <Stars radius={340} depth={85} count={500} factor={2.7} saturation={0.1} fade speed={0} />
 
       {/* Ground Terrain Paddock Plane covering the entire closed loop */}
-      <mesh position={[58, -0.35, 2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+      <mesh position={[58, -0.35, 2]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[1050, 1050]} />
         <meshStandardMaterial color="#0A0D13" roughness={0.92} metalness={0.08} />
       </mesh>
 
       {/* Seamless Closed-Loop Wet Night Asphalt Circuit */}
-      <mesh geometry={roadGeo} receiveShadow>
+      <mesh geometry={roadGeo}>
         <meshStandardMaterial
           map={asphalt.map}
           roughnessMap={asphalt.roughnessMap}
-          bumpMap={asphalt.bumpMap}
-          bumpScale={0.015}
           roughness={0.58}
           metalness={0.18}
         />
@@ -567,13 +628,11 @@ export function TrackEnvironment({
         />
       </mesh>
 
-      {/* FIA Steel Catch-Fence Uprights */}
-      {fencePosts.map((fp, idx) => (
-        <mesh key={idx} position={[fp.pos.x, fp.pos.y + 1.55, fp.pos.z]} rotation={[0, fp.yaw, 0]}>
-          <boxGeometry args={[0.09, 3.1, 0.09]} />
-          <meshStandardMaterial color="#333945" metalness={0.78} roughness={0.42} />
-        </mesh>
-      ))}
+      {/* FIA Steel Catch-Fence Uprights (GPU Instanced: 1 draw call instead of 152) */}
+      <instancedMesh ref={fenceInstRef} args={[undefined, undefined, fencePosts.length]} frustumCulled={false}>
+        <boxGeometry args={[0.09, 3.1, 0.09]} />
+        <meshStandardMaterial color="#333945" metalness={0.78} roughness={0.42} />
+      </instancedMesh>
 
       {/* Covered Tiered Spectator Grandstands on BOTH sides of the track */}
       {grandstands.map((gs, idx) => (
@@ -894,82 +953,65 @@ export function TrackEnvironment({
         isFinishingRef={isFinishingRef}
       />
 
-      {/* Stadium Floodlight Towers spaced evenly around the full circuit */}
-      {stadiumLights.map((sl, idx) => (
-        <group key={idx} position={sl.pos} rotation={[0, sl.yaw, 0]}>
-          <mesh position={[0, 7.8, 0]}>
-            <cylinderGeometry args={[0.14, 0.26, 15.6, 10]} />
-            <meshStandardMaterial color="#272C37" metalness={0.84} roughness={0.36} />
-          </mesh>
-          <mesh position={[-sl.side * 0.85, 15.3, 0]} rotation={[0, 0, sl.side * 0.22]}>
-            <boxGeometry args={[2.1, 0.16, 0.22]} />
-            <meshStandardMaterial color="#333945" metalness={0.8} roughness={0.35} />
-          </mesh>
-          <mesh position={[-sl.side * 1.15, 15.1, 0]} rotation={[0, 0, sl.side * 0.42]}>
-            <boxGeometry args={[1.65, 0.52, 0.36]} />
-            <meshStandardMaterial
-              color="#FFF9F0"
-              emissive="#FFF6E8"
-              emissiveIntensity={2.8}
-              toneMapped={false}
-            />
-          </mesh>
-        </group>
-      ))}
+      {/* Stadium Floodlight Towers (GPU Instanced: 2 draw calls instead of 72) */}
+      <instancedMesh ref={lightPoleInstRef} args={[undefined, undefined, stadiumLights.length]} frustumCulled={false}>
+        <cylinderGeometry args={[0.14, 0.26, 15.6, 8]} />
+        <meshStandardMaterial color="#272C37" metalness={0.84} roughness={0.36} />
+      </instancedMesh>
+      <instancedMesh ref={lightHeadInstRef} args={[undefined, undefined, stadiumLights.length]} frustumCulled={false}>
+        <boxGeometry args={[1.65, 0.52, 0.36]} />
+        <meshStandardMaterial
+          color="#FFF9F0"
+          emissive="#FFF6E8"
+          emissiveIntensity={2.6}
+          toneMapped={false}
+        />
+      </instancedMesh>
 
-      {/* 360-Degree Night Metropolis Skyline */}
-      <group>
-        {skylineBuildings.map((b, idx) => (
-          <group key={idx} position={[b.x, b.h / 2 - 0.8, b.z]}>
-            <mesh>
-              <boxGeometry args={[b.w, b.h, b.d]} />
-              <meshStandardMaterial
-                map={windowTex}
-                emissiveMap={windowTex}
-                emissive="#E2E8F0"
-                emissiveIntensity={0.62}
-                color="#101520"
-                roughness={0.65}
-                metalness={0.35}
-              />
-            </mesh>
-            <mesh position={[0, b.h / 2 + 0.35, 0]}>
-              <boxGeometry args={[b.w + 0.3, 0.7, b.d + 0.3]} />
-              <meshStandardMaterial color="#181E2C" roughness={0.7} metalness={0.4} />
-            </mesh>
-            {b.beacon && (
-              <mesh position={[0, b.h / 2 + (b.spire ? 47.5 : 1.4), 0]}>
-                <sphereGeometry args={[0.42, 10, 10]} />
-                <meshStandardMaterial
-                  color="#EF4444"
-                  emissive="#FF1E2D"
-                  emissiveIntensity={2.8}
-                  toneMapped={false}
-                />
-              </mesh>
-            )}
-            {b.spire && (
-              <>
-                <mesh position={[0, b.h / 2 + 11, 0]}>
-                  <boxGeometry args={[12, 22, 12]} />
-                  <meshStandardMaterial
-                    map={windowTex}
-                    emissiveMap={windowTex}
-                    emissive="#FFE4B5"
-                    emissiveIntensity={0.45}
-                    color="#161C28"
-                    roughness={0.65}
-                  />
-                </mesh>
-                <mesh position={[0, b.h / 2 + 34, 0]}>
-                  <cylinderGeometry args={[0.25, 2.1, 26, 10]} />
-                  <meshStandardMaterial color="#272E3D" metalness={0.6} roughness={0.4} />
-                </mesh>
-              </>
-            )}
-          </group>
-        ))}
+      {/* 360-Degree Night Metropolis Skyline (GPU Instanced: 2 draw calls instead of ~150) */}
+      <instancedMesh ref={skylineBodyInstRef} args={[undefined, undefined, skylineBuildings.length]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial
+          map={windowTex}
+          emissiveMap={windowTex}
+          emissive="#E2E8F0"
+          emissiveIntensity={0.62}
+          color="#101520"
+          roughness={0.65}
+          metalness={0.35}
+        />
+      </instancedMesh>
+      <instancedMesh ref={skylineRoofInstRef} args={[undefined, undefined, skylineBuildings.length]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#181E2C" roughness={0.7} metalness={0.4} />
+      </instancedMesh>
+      {/* Hero Spire Landmark */}
+      <group position={[0, 38.2, -260]}>
+        <mesh position={[0, 50, 0]}>
+          <boxGeometry args={[12, 22, 12]} />
+          <meshStandardMaterial
+            map={windowTex}
+            emissiveMap={windowTex}
+            emissive="#FFE4B5"
+            emissiveIntensity={0.45}
+            color="#161C28"
+            roughness={0.65}
+          />
+        </mesh>
+        <mesh position={[0, 73, 0]}>
+          <cylinderGeometry args={[0.25, 2.1, 26, 8]} />
+          <meshStandardMaterial color="#272E3D" metalness={0.6} roughness={0.4} />
+        </mesh>
+        <mesh position={[0, 86.5, 0]}>
+          <sphereGeometry args={[0.45, 8, 8]} />
+          <meshStandardMaterial
+            color="#EF4444"
+            emissive="#FF1E2D"
+            emissiveIntensity={2.8}
+            toneMapped={false}
+          />
+        </mesh>
       </group>
     </group>
   );
-}
+});

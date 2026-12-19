@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -13,8 +13,8 @@ interface RaceEffectsProps {
   timeScaleRef: React.MutableRefObject<number>;
 }
 
-const SPARK_COUNT = 72;
-const MIST_COUNT = 44;
+const SPARK_COUNT = 44;
+const MIST_COUNT = 26;
 
 interface SparkParticle {
   pos: THREE.Vector3;
@@ -55,7 +55,7 @@ function createSoftMistTexture(): THREE.CanvasTexture {
  * incandescent titanium sparks and night diffuser mist drift gracefully in slow-motion
  * instead of disappearing or cutting abruptly.
  */
-export function RaceEffects({
+export const RaceEffects = memo(function RaceEffects({
   car1PosRef,
   car2PosRef,
   car1DirRef,
@@ -94,10 +94,16 @@ export function RaceEffects({
     return { mistParticles: list, mistPositions: positions, mistColors: colors };
   }, []);
 
+  const fxAccumRef = useRef(0);
+
   useFrame((_, rawDelta) => {
-    const realDt = Math.min(rawDelta, 0.05);
     const timeScale = Math.max(0, timeScaleRef.current);
-    // Bullet-time dilated dt: sparks & mist genuinely slow down with the world!
+    if (timeScale < 0.01) return;
+    fxAccumRef.current += Math.min(rawDelta, 0.05);
+    // Run particle physics at steady ~60Hz (zero wasted 240Hz GPU buffer uploads)
+    if (fxAccumRef.current < 1 / 60) return;
+    const realDt = Math.min(fxAccumRef.current, 0.05);
+    fxAccumRef.current = 0;
     const simDt = realDt * Math.max(0.06, timeScale);
 
     // 1. Razor-thin incandescent titanium skid-block sparks
@@ -264,4 +270,4 @@ export function RaceEffects({
       </points>
     </group>
   );
-}
+});

@@ -1,75 +1,184 @@
-import { Suspense, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Environment, Lightformer, Text } from '@react-three/drei';
-import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
+import { Environment, Lightformer } from '@react-three/drei';
 import * as THREE from 'three';
 import type { CameraMode, MacroDataset, RaceTelemetry } from '../types/macro';
 import { F1CarModel } from './F1CarModel';
 import { type ActiveGateDisplay, TrackEnvironment } from './TrackEnvironment';
 import { RaceEffects } from './RaceEffects';
 import {
-  computeRaceTelemetry,
+  computeRaceScalarsInto,
   createGrandPrixCurve,
+  createTrackSample,
   GRID_U,
-  sampleTrack,
+  sampleTrackInto,
+  START_GANTRY_U,
   wrapU,
 } from './trackMath';
 import { formatPL } from '../data/analytics';
 
-export const FULL_LAP_DURATION_MS = 3600; // 1 Year = 1 Full Lap at steady constant F1 race pace
-const RACE_LAP_SPEED = 1000 / FULL_LAP_DURATION_MS; // ~0.2778 laps/sec (~135 m/s visual pace)
-const CRUISE_LAP_SPEED = 0.068; // Smooth steady rolling cruise when holding on a year (never stops to 0)
-const FINISH_COOLDOWN_SPEED = 0.13; // Celebratory checkered-flag cool-down roll before Pit-Stop
+export const FULL_LAP_DURATION_MS = 6500; // 1 Full Lap = 1 Full Year (~6.5s smooth F1 circuit pace)
+const RACE_LAP_SPEED = 1000 / FULL_LAP_DURATION_MS;
+const FINISH_COOLDOWN_SPEED = 0.11;
+
+/**
+ * Flicker-free GPU-billboarded sprite tag drawn synchronously onto a high-res CanvasTexture.
+ * Mounted inside each car group so it shares the car's exact transform matrix with zero lag,
+ * zero troika Web Worker blink, and zero outline Z-fighting.
+ */
+const CarTagSprite = memo(function CarTagSprite({
+  text,
+  accentColor,
+}: {
+  text: string;
+  accentColor: string;
+}) {
+  const { canvas, texture } = useMemo(() => {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 96;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    return { canvas: c, texture: tex };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      texture.dispose();
+    };
+  }, [texture]);
+
+  useEffect(() => {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Measure text to size the pill tightly around the label
+    ctx.font = '700 32px "JetBrains Mono", "Inter", system-ui, sans-serif';
+    const textW = ctx.measureText(text).width;
+    const pillW = Math.min(w - 16, Math.max(180, textW + 72));
+    const pillH = 62;
+    const x = (w - pillW) / 2;
+    const y = (h - pillH) / 2;
+    const r = 16;
+
+    // Dark translucent pill background
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + pillW - r, y);
+    ctx.quadraticCurveTo(x + pillW, y, x + pillW, y + r);
+    ctx.lineTo(x + pillW, y + pillH - r);
+    ctx.quadraticCurveTo(x + pillW, y + pillH, x + pillW - r, y + pillH);
+    ctx.lineTo(x + r, y + pillH);
+    ctx.quadraticCurveTo(x, y + pillH, x, y + pillH - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+
+    ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.stroke();
+
+    // Team color dot
+    ctx.beginPath();
+    ctx.arc(x + 26, h / 2, 7.5, 0, Math.PI * 2);
+    ctx.fillStyle = accentColor;
+    ctx.fill();
+
+    // Crisp label text
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + 44, h / 2 + 1);
+
+    texture.needsUpdate = true;
+  }, [canvas, texture, text, accentColor]);
+
+  return (
+    <sprite position={[0, 1.85, 0]} scale={[3.4, 0.64, 1]} frustumCulled={false}>
+      <spriteMaterial
+        map={texture}
+        transparent
+        depthTest={true}
+        depthWrite={false}
+        fog={false}
+        toneMapped={false}
+      />
+    </sprite>
+  );
+});
+
+export type HudFrameCallback = (
+  stepFloat: number,
+  s1Interp: number,
+  s2Interp: number,
+  gap: number
+) => void;
 
 interface RaceSceneProps {
   dataset: MacroDataset | null;
-  /** Continuous step position: 0 = Start Grid, 1..N = Years (linearly synced 1:1 with each lap) */
+  /** Continuous step position: 0 = Start Grid, 1..N+1 = Lap-synced Years */
   stepFloatRef: React.MutableRefObject<number>;
-  /** True while actively racing a 1-year lap at steady full F1 speed (no artificial ease) */
-  isRacingLapRef: React.MutableRefObject<boolean>;
-  /** True during the ~2.1s post-2025 checkered-flag finish cool-down before Pit-Stop */
+  /** True while actively auto-racing lap-by-lap */
+  isAutoRacingRef: React.MutableRefObject<boolean>;
+  /** True during the post-final-year checkered-flag finish cool-down before Pit-Stop */
   isFinishingRef: React.MutableRefObject<boolean>;
   /** Incremented only when explicitly resetting back to the Start Grid (step = 0) */
   gridResetTriggerRef: React.MutableRefObject<number>;
+  /** Zero-rerender direct DOM callback invoked at native display refresh rate (240Hz) */
+  hudFrameCallbackRef: React.MutableRefObject<HudFrameCallback | null>;
+  onYearStepChange: (yearStep: number) => void;
   cameraMode: CameraMode;
   activeStep: number;
   targetTelemetry: RaceTelemetry;
-  liveTelemetry: RaceTelemetry;
-  isSettled: boolean;
   isFinishing: boolean;
+  /** Pauses WebGL loop completely when scrolled down to Pit-Stop (0% GPU usage off-screen) */
+  isPaused: boolean;
 }
 
 function RaceDirector({
   dataset,
   stepFloatRef,
-  isRacingLapRef,
+  isAutoRacingRef,
   isFinishingRef,
   gridResetTriggerRef,
+  hudFrameCallbackRef,
+  onYearStepChange,
   cameraMode,
   activeStep,
   targetTelemetry,
-  liveTelemetry,
-  isSettled,
   isFinishing,
-}: RaceSceneProps) {
+}: Omit<RaceSceneProps, 'isPaused'>) {
   const curve = useMemo(() => createGrandPrixCurve(), []);
   const { camera } = useThree();
 
-  // Continuous closed-loop lap progress & natural vehicle speed (no artificial ease-in-out!)
-  const worldURef = useRef(GRID_U);
+  // Continuous closed-loop lap progress & natural vehicle speed
+  const worldURef = useRef(START_GANTRY_U);
   const lapSpeedRef = useRef(0);
   const prevLapSpeedRef = useRef(0);
   const timeScaleRef = useRef(0);
   const lastGridResetRef = useRef(0);
+  const lastReportedYearRef = useRef(activeStep);
+  const smoothCurvatureRef = useRef(0);
+  const smoothSpreadRef = useRef(0);
+  const finishCamBlendRef = useRef(0);
 
-  // Car group refs
+  // Sync ref when user manually clicks a year or resets
+  lastReportedYearRef.current = activeStep;
+
+  // Car group refs (NEVER give these JSX `position` props or re-renders reset them!)
   const car1GroupRef = useRef<THREE.Group>(null);
   const car2GroupRef = useRef<THREE.Group>(null);
-  const car1LabelRef = useRef<THREE.Group>(null);
-  const car2LabelRef = useRef<THREE.Group>(null);
   const movingLightRef = useRef<THREE.PointLight>(null);
 
-  // Live animation refs passed into both photorealistic F1CarModels & SpectatorCrowd
+  // Live animation refs passed into F1CarModels, RaceEffects & SpectatorCrowd
   const car1PosRef = useRef(new THREE.Vector3(-2.25, 0, 44));
   const car2PosRef = useRef(new THREE.Vector3(2.25, 0, 44));
   const leadCarPosRef = useRef(new THREE.Vector3(0, 0, 44));
@@ -91,14 +200,23 @@ function RaceDirector({
   const car1BrakeRef = useRef(0);
   const car2BrakeRef = useRef(0);
 
-  const smoothSpreadRef = useRef(0);
-  const finishCamBlendRef = useRef(0);
-  const camInitializedRef = useRef(false);
-  const camTargetRef = useRef(new THREE.Vector3(0, 1.2, 20));
-  const desiredCamPos = useMemo(() => new THREE.Vector3(), []);
-  const desiredLookAt = useMemo(() => new THREE.Vector3(), []);
-  const rotMatrix = useMemo(() => new THREE.Matrix4(), []);
-  const targetQuat = useMemo(() => new THREE.Quaternion(), []);
+  // Pre-allocated zero-GC scratch objects for 240Hz useFrame
+  const scratch = useMemo(
+    () => ({
+      samp1: createTrackSample(),
+      samp2: createTrackSample(),
+      leadSample: createTrackSample(),
+      pos1: new THREE.Vector3(),
+      pos2: new THREE.Vector3(),
+      midPos: new THREE.Vector3(),
+      negTangent: new THREE.Vector3(),
+      desiredCamPos: new THREE.Vector3(),
+      desiredLookAt: new THREE.Vector3(),
+      rotMatrix: new THREE.Matrix4(),
+      scalars: { s1Interp: 0, s2Interp: 0, gap: 0 },
+    }),
+    []
+  );
 
   const s1Name = dataset?.series[0]?.name ?? 'Ceny mieszkań (HPI)';
   const s2Name = dataset?.series[1]?.name ?? 'Inflacja (HICP)';
@@ -148,21 +266,22 @@ function RaceDirector({
     };
   }, [activeStep, isFinishing, targetTelemetry, s1Unit, s2Unit]);
 
+  // Update 3D troika <Text> labels ONLY once per year (eliminates per-frame SDF rebuild spikes)
   const car1DisplayText = useMemo(() => {
-    const val = isSettled && liveTelemetry.s1Value === null ? null : liveTelemetry.s1Interp;
+    const val = targetTelemetry.s1Value;
     return `${s1Name.split('(')[0].trim()} · ${val !== null ? `${formatPL(val)}${s1Unit}` : 'brak'}`;
-  }, [isSettled, liveTelemetry.s1Interp, liveTelemetry.s1Value, s1Name, s1Unit]);
+  }, [targetTelemetry.s1Value, s1Name, s1Unit]);
 
   const car2DisplayText = useMemo(() => {
-    const val = isSettled && liveTelemetry.s2Value === null ? null : liveTelemetry.s2Interp;
+    const val = targetTelemetry.s2Value;
     return `${s2Name.split('(')[0].trim()} · ${val !== null ? `${formatPL(val)}${s2Unit}` : 'brak'}`;
-  }, [isSettled, liveTelemetry.s2Interp, liveTelemetry.s2Value, s2Name, s2Unit]);
+  }, [targetTelemetry.s2Value, s2Name, s2Unit]);
+
+  const totalYears = dataset?.dates.length ?? 0;
 
   useFrame((state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const t = state.clock.elapsedTime;
-    const step = stepFloatRef.current;
-    const isRacingLap = isRacingLapRef.current;
     const finishing = isFinishingRef.current;
 
     // Handle explicit reset back to Start Grid (step = 0)
@@ -173,37 +292,54 @@ function RaceDirector({
       prevLapSpeedRef.current = 0;
     }
 
-    // 1. Steady Natural Racing Velocity (1 Year = 1 Full Lap, NO artificial ease-in-out surge!):
-    //    - Start Grid (step = 0): stationary standing start under the 5 red lights
-    //    - Racing a Year Lap: constant crisp F1 race pace (1 full lap = 3.6s)
-    //    - Settled on a Year: smooth steady rolling cruise so cars never freeze to zero
-    //    - Post-2025 Finish: celebratory checkered-flag cool-down roll before gliding to Pit-Stop
-    const isStandingOnGrid = step < 0.01 && !isRacingLap && !finishing;
-    const targetLapSpeed = isStandingOnGrid
-      ? 0
-      : finishing
-      ? FINISH_COOLDOWN_SPEED
-      : isRacingLap
-      ? RACE_LAP_SPEED
-      : CRUISE_LAP_SPEED;
+    // 1. Unified VSync-locked 240Hz Lap-to-Year Advancement
+    if (isAutoRacingRef.current && totalYears > 0 && !finishing && stepFloatRef.current >= 0.01) {
+      let nextStep = stepFloatRef.current + (dt * 1000) / FULL_LAP_DURATION_MS;
+      if (nextStep >= totalYears + 1) {
+        nextStep = 1 + ((nextStep - 1) % totalYears);
+      }
+      stepFloatRef.current = nextStep;
 
-    const throttleAlpha = 1 - Math.exp(-5.0 * dt);
-    lapSpeedRef.current = THREE.MathUtils.lerp(lapSpeedRef.current, targetLapSpeed, throttleAlpha);
-    const lapSpeed = lapSpeedRef.current;
-    const speedAccel = (lapSpeed - prevLapSpeedRef.current) / Math.max(0.016, dt);
+      const yrStep = Math.max(1, Math.min(totalYears, Math.floor(nextStep)));
+      if (yrStep !== lastReportedYearRef.current) {
+        lastReportedYearRef.current = yrStep;
+        onYearStepChange(yrStep);
+      }
+    }
+
+    const step = stepFloatRef.current;
+    const isStandingOnGrid = step < 0.01 && !finishing;
+
+    let lapSpeed = 0;
+    if (isStandingOnGrid) {
+      worldURef.current = GRID_U;
+      lapSpeedRef.current = 0;
+      lapSpeed = 0;
+    } else if (finishing) {
+      lapSpeedRef.current = THREE.MathUtils.lerp(
+        lapSpeedRef.current,
+        FINISH_COOLDOWN_SPEED,
+        1 - Math.exp(-5.0 * dt)
+      );
+      lapSpeed = lapSpeedRef.current;
+      worldURef.current = wrapU(worldURef.current + lapSpeed * dt);
+    } else {
+      worldURef.current = wrapU(START_GANTRY_U + (step - 1));
+      lapSpeedRef.current = RACE_LAP_SPEED;
+      lapSpeed = RACE_LAP_SPEED;
+    }
+
+    const speedAccel = (lapSpeed - prevLapSpeedRef.current) / Math.max(0.004, dt);
     prevLapSpeedRef.current = lapSpeed;
 
-    // Normalized [0..1] scale for wheels, particle physics & subtle camera FOV
     const normalizedSpeed = THREE.MathUtils.clamp(lapSpeed / RACE_LAP_SPEED, 0, 1.15);
     timeScaleRef.current = normalizedSpeed;
 
-    // 2. Advance cleanly forward around the closed ~485m Grand Prix circuit
-    if (lapSpeed > 0.0004) {
-      worldURef.current = wrapU(worldURef.current + lapSpeed * dt);
-    }
-
     const baseU = worldURef.current;
-    const telemetry = computeRaceTelemetry(dataset, step);
+    const telemetry = computeRaceScalarsInto(dataset, step, scratch.scalars);
+
+    // Push exact native-Hz values directly to HUD DOM refs (ZERO React re-renders!)
+    hudFrameCallbackRef.current?.(step, telemetry.s1Interp, telemetry.s2Interp, telemetry.gap);
 
     // Smoothly damped longitudinal overtaking separation reflecting the real economic gap
     const targetSpread =
@@ -217,50 +353,52 @@ function RaceDirector({
     const u1 = wrapU(baseU + smoothSpreadRef.current);
     const u2 = wrapU(baseU - smoothSpreadRef.current);
 
-    const samp1 = sampleTrack(curve, u1);
-    const samp2 = sampleTrack(curve, u2);
+    const {
+      samp1,
+      samp2,
+      leadSample,
+      pos1,
+      pos2,
+      midPos,
+      negTangent,
+      desiredCamPos,
+      desiredLookAt,
+      rotMatrix,
+    } = scratch;
 
-    // Planted natural racing lanes with subtle realistic corner apex line
+    sampleTrackInto(curve, u1, samp1);
+    sampleTrackInto(curve, u2, samp2);
+    sampleTrackInto(curve, baseU, leadSample);
+
     const lane1 = -2.25 - samp1.curvature * 0.45;
     const lane2 = 2.25 - samp2.curvature * 0.45;
 
-    const pos1 = samp1.position.clone().addScaledVector(samp1.right, lane1);
-    const pos2 = samp2.position.clone().addScaledVector(samp2.right, lane2);
+    pos1.copy(samp1.position).addScaledVector(samp1.right, lane1);
+    pos2.copy(samp2.position).addScaledVector(samp2.right, lane2);
 
     car1PosRef.current.copy(pos1);
     car2PosRef.current.copy(pos2);
     car1DirRef.current.copy(samp1.tangent);
     car2DirRef.current.copy(samp2.tangent);
 
-    const midPos = pos1.clone().add(pos2).multiplyScalar(0.5);
+    midPos.addVectors(pos1, pos2).multiplyScalar(0.5);
     leadCarPosRef.current.copy(midPos);
 
-    // Smooth grounded orientation aligned to track tangent
-    const orientAlpha = 1 - Math.exp(-13 * dt);
+    // Rigid C2-continuous spline orientation (ZERO slerp lag jitter vs camera on 240Hz!)
     if (car1GroupRef.current) {
       car1GroupRef.current.position.copy(pos1);
-      rotMatrix.makeBasis(samp1.right, samp1.up, samp1.tangent.clone().negate());
-      targetQuat.setFromRotationMatrix(rotMatrix);
-      car1GroupRef.current.quaternion.slerp(targetQuat, orientAlpha);
+      negTangent.copy(samp1.tangent).negate();
+      rotMatrix.makeBasis(samp1.right, samp1.up, negTangent);
+      car1GroupRef.current.quaternion.setFromRotationMatrix(rotMatrix);
     }
     if (car2GroupRef.current) {
       car2GroupRef.current.position.copy(pos2);
-      rotMatrix.makeBasis(samp2.right, samp2.up, samp2.tangent.clone().negate());
-      targetQuat.setFromRotationMatrix(rotMatrix);
-      car2GroupRef.current.quaternion.slerp(targetQuat, orientAlpha);
+      negTangent.copy(samp2.tangent).negate();
+      rotMatrix.makeBasis(samp2.right, samp2.up, negTangent);
+      car2GroupRef.current.quaternion.setFromRotationMatrix(rotMatrix);
     }
 
-    // Billboard crisp floating telemetry tags above each car
-    if (car1LabelRef.current) {
-      car1LabelRef.current.position.set(pos1.x, pos1.y + 1.9, pos1.z);
-      car1LabelRef.current.lookAt(camera.position);
-    }
-    if (car2LabelRef.current) {
-      car2LabelRef.current.position.set(pos2.x, pos2.y + 1.9, pos2.z);
-      car2LabelRef.current.lookAt(camera.position);
-    }
-
-    // 3. Realistic vehicle kinematics synced to true track speed
+    // 3. Vehicle kinematics
     const wheelSpeed = normalizedSpeed * 1.65;
     car1SpeedRef.current = wheelSpeed * (0.96 + Math.max(0, telemetry.s1Interp) * 0.01);
     car2SpeedRef.current = wheelSpeed * (0.96 + Math.max(0, telemetry.s2Interp) * 0.01);
@@ -269,43 +407,43 @@ function RaceDirector({
     car1SteerRef.current = THREE.MathUtils.clamp(-samp1.curvature * activeSteer, -0.36, 0.36);
     car2SteerRef.current = THREE.MathUtils.clamp(-samp2.curvature * activeSteer, -0.36, 0.36);
 
-    const activeRoll = isStandingOnGrid ? 0 : 0.048 * Math.min(1, normalizedSpeed + 0.25);
-    car1RollRef.current = THREE.MathUtils.clamp(samp1.curvature * activeRoll, -0.058, 0.058);
-    car2RollRef.current = THREE.MathUtils.clamp(samp2.curvature * activeRoll, -0.058, 0.058);
+    const activeRoll = isStandingOnGrid ? 0 : 0.045 * Math.min(1, normalizedSpeed + 0.25);
+    car1RollRef.current = THREE.MathUtils.clamp(samp1.curvature * activeRoll, -0.055, 0.055);
+    car2RollRef.current = THREE.MathUtils.clamp(samp2.curvature * activeRoll, -0.055, 0.055);
 
-    const pitchFromAccel = THREE.MathUtils.clamp(speedAccel * 0.04, -0.02, 0.02);
-    car1PitchRef.current = pitchFromAccel;
-    car2PitchRef.current = pitchFromAccel;
+    car1PitchRef.current = 0;
+    car2PitchRef.current = 0;
 
-    car1DrsRef.current = !isStandingOnGrid && isRacingLap && telemetry.s1Interp > 7 ? 1 : 0;
-    car2DrsRef.current = !isStandingOnGrid && isRacingLap && telemetry.s2Interp > 7 ? 1 : 0;
+    car1DrsRef.current = !isStandingOnGrid && telemetry.s1Interp > 7 ? 1 : 0;
+    car2DrsRef.current = !isStandingOnGrid && telemetry.s2Interp > 7 ? 1 : 0;
 
-    car1TurboRef.current = THREE.MathUtils.clamp(speedAccel * 1.4, 0, 0.85);
-    car2TurboRef.current = THREE.MathUtils.clamp(speedAccel * 1.4, 0, 0.85);
+    car1TurboRef.current = THREE.MathUtils.clamp(speedAccel * 1.2, 0, 0.75);
+    car2TurboRef.current = THREE.MathUtils.clamp(speedAccel * 1.2, 0, 0.75);
 
-    // Carbon-ceramic brake glow when entering sharper corners or coasting after checkered flag
     const cornerBrake1 = Math.abs(samp1.curvature) > 0.42 && normalizedSpeed > 0.5 ? 0.55 : 0;
     const cornerBrake2 = Math.abs(samp2.curvature) > 0.42 && normalizedSpeed > 0.5 ? 0.55 : 0;
-    const decelBrake = THREE.MathUtils.clamp(-speedAccel * 1.6, 0, 0.75);
-    car1BrakeRef.current = Math.max(cornerBrake1, decelBrake);
-    car2BrakeRef.current = Math.max(cornerBrake2, decelBrake);
+    car1BrakeRef.current = cornerBrake1;
+    car2BrakeRef.current = cornerBrake2;
 
     // 4. Moving overhead stadium pool light
-    const leadSample = sampleTrack(curve, baseU);
     if (movingLightRef.current) {
-      movingLightRef.current.position
-        .copy(midPos)
-        .addScaledVector(leadSample.tangent, 7)
-        .add(new THREE.Vector3(0, 11.5, 0));
+      movingLightRef.current.position.copy(midPos).addScaledVector(leadSample.tangent, 7);
+      movingLightRef.current.position.y += 11.5;
     }
 
-    // 5. Broadcast Motorsport Camera Rig (smoothly widens into heroic wide angle during post-2025 finish!)
+    // 5. Track-Locked Motorsport Camera Rig (ZERO longitudinal lerp lag = ZERO 240Hz double-image ghosting!)
     finishCamBlendRef.current = THREE.MathUtils.lerp(
       finishCamBlendRef.current,
       finishing ? 1 : 0,
       1 - Math.exp(-2.2 * dt)
     );
+    smoothCurvatureRef.current = THREE.MathUtils.lerp(
+      smoothCurvatureRef.current,
+      leadSample.curvature,
+      1 - Math.exp(-5.0 * dt)
+    );
     const fb = finishCamBlendRef.current;
+    const sc = smoothCurvatureRef.current;
 
     if (isStandingOnGrid && cameraMode === 'chase') {
       const sweepAngle = Math.sin(t * 0.34) * 0.4 - 0.12;
@@ -316,55 +454,41 @@ function RaceDirector({
       );
       desiredLookAt.set(midPos.x, midPos.y + 0.85, midPos.z - 2.2);
     } else if (cameraMode === 'chase') {
-      const distBack = -10.5 - normalizedSpeed * 0.9 - fb * 5.2;
-      const sideShift = leadSample.right.clone().multiplyScalar(leadSample.curvature * 2.3 + fb * 4.8);
+      const distBack = -11.2 - fb * 5.2;
       desiredCamPos
-        .copy(midPos)
+        .copy(leadSample.position)
         .addScaledVector(leadSample.tangent, distBack)
-        .add(sideShift)
-        .add(new THREE.Vector3(0, 3.05 + fb * 3.1, 0));
-      desiredLookAt
-        .copy(midPos)
-        .addScaledVector(leadSample.tangent, 12.0 - fb * 4.0)
-        .add(new THREE.Vector3(0, 1.05, 0));
+        .addScaledVector(leadSample.right, sc * 2.1 + fb * 4.8);
+      desiredCamPos.y += 3.15 + fb * 3.1;
+
+      desiredLookAt.copy(leadSample.position).addScaledVector(leadSample.tangent, 12.0 - fb * 4.0);
+      desiredLookAt.y += 1.05;
     } else if (cameraMode === 'drone') {
-      const behind = leadSample.tangent.clone().multiplyScalar(-14.0 - fb * 4.0);
-      const rightOff = leadSample.right.clone().multiplyScalar(11.0);
       desiredCamPos
-        .copy(midPos)
-        .add(behind)
-        .add(rightOff)
-        .add(new THREE.Vector3(0, 10.2 + fb * 2.5, 0));
-      desiredLookAt.copy(midPos).addScaledVector(leadSample.tangent, 6.0);
+        .copy(leadSample.position)
+        .addScaledVector(leadSample.tangent, -14.5 - fb * 4.0)
+        .addScaledVector(leadSample.right, 11.0);
+      desiredCamPos.y += 10.2 + fb * 2.5;
+
+      desiredLookAt.copy(leadSample.position).addScaledVector(leadSample.tangent, 6.0);
     } else {
-      const behind = leadSample.tangent.clone().multiplyScalar(-5.2 - fb * 4.5);
-      desiredCamPos
-        .copy(midPos)
-        .add(behind)
-        .add(new THREE.Vector3(0, 1.28 + fb * 1.6, 0));
-      desiredLookAt
-        .copy(midPos)
-        .addScaledVector(leadSample.tangent, 22.0)
-        .add(new THREE.Vector3(0, 0.9, 0));
+      desiredCamPos.copy(leadSample.position).addScaledVector(leadSample.tangent, -5.6 - fb * 4.5);
+      desiredCamPos.y += 1.32 + fb * 1.6;
+
+      desiredLookAt.copy(leadSample.position).addScaledVector(leadSample.tangent, 22.0);
+      desiredLookAt.y += 0.9;
     }
 
-    if (!camInitializedRef.current) {
-      camera.position.copy(desiredCamPos);
-      camTargetRef.current.copy(desiredLookAt);
-      camInitializedRef.current = true;
-    } else {
-      const camPosAlpha = 1 - Math.exp(-6.2 * dt);
-      const camLookAlpha = 1 - Math.exp(-7.8 * dt);
-      camera.position.lerp(desiredCamPos, camPosAlpha);
-      camTargetRef.current.lerp(desiredLookAt, camLookAlpha);
-    }
-    camera.lookAt(camTargetRef.current);
+    // Apply camera rigidly in the track frame so cars stay 100% razor-locked relative to camera!
+    camera.position.copy(desiredCamPos);
+    camera.lookAt(desiredLookAt);
 
     if (camera instanceof THREE.PerspectiveCamera) {
-      const baseFov = cameraMode === 'bumper' ? 62 : 47;
-      const targetFov = baseFov + normalizedSpeed * 3.8;
-      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-4.5 * dt));
-      camera.updateProjectionMatrix();
+      const targetFov = cameraMode === 'bumper' ? 62 : 48;
+      if (Math.abs(targetFov - camera.fov) > 0.01) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      }
     }
   });
 
@@ -373,15 +497,9 @@ function RaceDirector({
       <color attach="background" args={['#060910']} />
       <fogExp2 attach="fog" args={['#080C15', 0.0032]} />
 
-      {/* Realistic Night Motorsport Stadium Lighting */}
-      <hemisphereLight args={['#94A3B8', '#0F172A', 0.52]} />
-      <directionalLight
-        position={[24, 42, 18]}
-        intensity={2.4}
-        color="#FFF9F0"
-        castShadow
-        shadow-mapSize={[1024, 1024]}
-      />
+      {/* Clean Night Motorsport Stadium Lighting */}
+      <hemisphereLight args={['#94A3B8', '#0F172A', 0.6]} />
+      <directionalLight position={[24, 42, 18]} intensity={2.35} color="#FFF9F0" />
       <directionalLight position={[-28, 22, -90]} intensity={1.0} color="#CBD5E1" />
       <pointLight
         ref={movingLightRef}
@@ -392,8 +510,8 @@ function RaceDirector({
         decay={2}
       />
 
-      {/* Procedural Night-Stadium Studio Reflection Rig */}
-      <Environment resolution={256} frames={1}>
+      {/* Baked once (frames=1) Night-Stadium Reflection Rig */}
+      <Environment resolution={64} frames={1}>
         <Lightformer
           form="rect"
           intensity={3.2}
@@ -427,7 +545,7 @@ function RaceDirector({
         />
       </Environment>
 
-      {/* Closed-Loop Night Circuit, Pit Garages, Dual-Side Grandstands, ~1,400+ Spectators & Marshals */}
+      {/* Closed-Loop Night Circuit, Pit Garages, Grandstands, Instanced Crowd & Marshals */}
       <TrackEnvironment
         curve={curve}
         stepFloatRef={stepFloatRef}
@@ -436,8 +554,8 @@ function RaceDirector({
         activeGateDisplay={activeGateDisplay}
       />
 
-      {/* Car 1: Scuderia Metallic Crimson 2025 F1 Car */}
-      <group ref={car1GroupRef} position={[-2.25, 0, 44]}>
+      {/* Car 1 & Car 2: NO JSX position prop so React re-renders NEVER snap them back! */}
+      <group ref={car1GroupRef}>
         <F1CarModel
           primaryColor="#B91C3C"
           secondaryColor="#181B22"
@@ -451,10 +569,10 @@ function RaceDirector({
           turboRef={car1TurboRef}
           brakeHeatRef={car1BrakeRef}
         />
+        <CarTagSprite text={car1DisplayText} accentColor="#E11D48" />
       </group>
 
-      {/* Car 2: Metallic Racing Blue-Cyan 2025 F1 Car */}
-      <group ref={car2GroupRef} position={[2.25, 0, 44]}>
+      <group ref={car2GroupRef}>
         <F1CarModel
           primaryColor="#0369A1"
           secondaryColor="#0F172A"
@@ -468,37 +586,10 @@ function RaceDirector({
           turboRef={car2TurboRef}
           brakeHeatRef={car2BrakeRef}
         />
+        <CarTagSprite text={car2DisplayText} accentColor="#0EA5E9" />
       </group>
 
-      {/* Crisp Floating 3D Car Telemetry Labels (smoothly interpolated linearly across each lap) */}
-      <Suspense fallback={null}>
-        <group ref={car1LabelRef}>
-          <Text
-            fontSize={0.3}
-            color="#F8FAFC"
-            anchorX="center"
-            anchorY="middle"
-            outlineWidth={0.028}
-            outlineColor="#09090B"
-          >
-            {car1DisplayText}
-          </Text>
-        </group>
-        <group ref={car2LabelRef}>
-          <Text
-            fontSize={0.3}
-            color="#F8FAFC"
-            anchorX="center"
-            anchorY="middle"
-            outlineWidth={0.028}
-            outlineColor="#09090B"
-          >
-            {car2DisplayText}
-          </Text>
-        </group>
-      </Suspense>
-
-      {/* Realistic Titanium Skid Sparks & Subtle Night Track Mist */}
+      {/* Titanium Skid Sparks & Night Track Mist */}
       <RaceEffects
         car1PosRef={car1PosRef}
         car2PosRef={car2PosRef}
@@ -508,21 +599,16 @@ function RaceDirector({
         car2SpeedRef={car2SpeedRef}
         timeScaleRef={timeScaleRef}
       />
-
-      <EffectComposer multisampling={0}>
-        <Bloom mipmapBlur luminanceThreshold={1.55} intensity={0.38} radius={0.48} />
-        <Vignette eskil={false} offset={0.24} darkness={0.46} />
-      </EffectComposer>
     </>
   );
 }
 
-export function RaceScene(props: RaceSceneProps) {
+export const RaceScene = memo(function RaceScene({ isPaused, ...directorProps }: RaceSceneProps) {
   return (
     <Canvas
-      shadows
-      dpr={[1, 2]}
-      camera={{ position: [0, 3.0, 56], fov: 47, near: 0.2, far: 820 }}
+      frameloop={isPaused ? 'never' : 'always'}
+      dpr={1}
+      camera={{ position: [0, 3.0, 56], fov: 48, near: 0.2, far: 650 }}
       gl={{
         antialias: true,
         powerPreference: 'high-performance',
@@ -530,7 +616,7 @@ export function RaceScene(props: RaceSceneProps) {
         toneMappingExposure: 1.08,
       }}
     >
-      <RaceDirector {...props} />
+      <RaceDirector {...directorProps} />
     </Canvas>
   );
-}
+});

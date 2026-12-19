@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -126,7 +126,7 @@ function createNumberDecalTexture(num: string, bgHex: string): THREE.CanvasTextu
  *
  * Forward direction is -Z (standard Three.js forward).
  */
-export function F1CarModel({
+export const F1CarModel = memo(function F1CarModel({
   primaryColor,
   secondaryColor,
   tireStripeColor,
@@ -169,8 +169,8 @@ export function F1CarModel({
       bevelEnabled: true,
       bevelThickness: 0.13,
       bevelSize: 0.1,
-      bevelSegments: 6,
-      curveSegments: 22,
+      bevelSegments: 3,
+      curveSegments: 12,
     });
     geo.translate(0, 0, -0.28);
     geo.rotateY(-Math.PI / 2);
@@ -193,8 +193,8 @@ export function F1CarModel({
       bevelEnabled: true,
       bevelThickness: 0.085,
       bevelSize: 0.065,
-      bevelSegments: 5,
-      curveSegments: 16,
+      bevelSegments: 3,
+      curveSegments: 10,
     });
     geo.translate(0, 0, -0.18);
     geo.rotateY(-Math.PI / 2);
@@ -232,7 +232,7 @@ export function F1CarModel({
       new THREE.Vector3(0.3, 0.78, 0.04),
       new THREE.Vector3(0.32, 0.62, 0.44),
     ]);
-    return new THREE.TubeGeometry(curve, 36, 0.036, 12, false);
+    return new THREE.TubeGeometry(curve, 20, 0.036, 8, false);
   }, []);
 
   // Realistic 18-inch Pirelli P-Zero low-profile racing slick geometry
@@ -249,7 +249,7 @@ export function F1CarModel({
       new THREE.Vector2(radius * 0.92, hw),
       new THREE.Vector2(rimR, hw * 0.94),
     ];
-    const geo = new THREE.LatheGeometry(pts, 40);
+    const geo = new THREE.LatheGeometry(pts, 24);
     geo.rotateZ(Math.PI / 2);
     geo.computeVertexNormals();
     return geo;
@@ -268,40 +268,29 @@ export function F1CarModel({
     const carbonTex = getCarbonWeaveTexture();
     const rubberTex = getTireRubberTexture();
 
-    const bodyPaint = new THREE.MeshPhysicalMaterial({
+    const bodyPaint = new THREE.MeshStandardMaterial({
       color: primaryColor,
-      metalness: 0.68,
-      roughness: 0.22,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      reflectivity: 1.0,
+      metalness: 0.72,
+      roughness: 0.18,
     });
 
-    const secondaryPaint = new THREE.MeshPhysicalMaterial({
+    const secondaryPaint = new THREE.MeshStandardMaterial({
       color: secondaryColor,
-      metalness: 0.35,
-      roughness: 0.28,
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.1,
+      metalness: 0.4,
+      roughness: 0.24,
     });
 
-    const liveryWhite = new THREE.MeshPhysicalMaterial({
+    const liveryWhite = new THREE.MeshStandardMaterial({
       color: '#ECEFF4',
-      metalness: 0.12,
-      roughness: 0.26,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.1,
+      metalness: 0.18,
+      roughness: 0.22,
     });
 
-    const carbon = new THREE.MeshPhysicalMaterial({
+    const carbon = new THREE.MeshStandardMaterial({
       map: carbonTex,
-      bumpMap: carbonTex,
-      bumpScale: 0.008,
       color: '#20242C',
-      metalness: 0.32,
-      roughness: 0.38,
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.28,
+      metalness: 0.35,
+      roughness: 0.36,
     });
 
     const matteCarbon = new THREE.MeshStandardMaterial({
@@ -344,22 +333,16 @@ export function F1CarModel({
       roughness: 0.28,
     });
 
-    const visor = new THREE.MeshPhysicalMaterial({
+    const visor = new THREE.MeshStandardMaterial({
       color: '#0A0F1A',
-      metalness: 0.96,
-      roughness: 0.04,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      iridescence: 0.85,
-      iridescenceIOR: 1.45,
+      metalness: 0.95,
+      roughness: 0.06,
     });
 
-    const helmetShell = new THREE.MeshPhysicalMaterial({
+    const helmetShell = new THREE.MeshStandardMaterial({
       color: '#F1F5F9',
-      metalness: 0.25,
-      roughness: 0.16,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
+      metalness: 0.3,
+      roughness: 0.14,
     });
 
     const titanium = new THREE.MeshStandardMaterial({
@@ -382,12 +365,10 @@ export function F1CarModel({
       toneMapped: false,
     });
 
-    const numberPlate = new THREE.MeshPhysicalMaterial({
+    const numberPlate = new THREE.MeshStandardMaterial({
       map: numberDecalTex,
-      roughness: 0.24,
-      metalness: 0.3,
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.08,
+      roughness: 0.22,
+      metalness: 0.32,
     });
 
     return {
@@ -424,10 +405,9 @@ export function F1CarModel({
 
     const damp = 1 - Math.exp(-10 * dt);
 
-    // 1. Grounded chassis dynamics: very subtle engine micro-vibration + realistic roll & pitch
+    // 1. Grounded chassis dynamics: smooth corner roll & pitch (NO 62Hz vertical micro-jitter!)
     if (chassisRef.current) {
-      const microVib = Math.sin(t * 62) * (0.0012 + Math.min(speed, 1.5) * 0.0014);
-      chassisRef.current.position.y = microVib;
+      chassisRef.current.position.y = 0;
       chassisRef.current.rotation.z = THREE.MathUtils.lerp(chassisRef.current.rotation.z, roll, damp);
       chassisRef.current.rotation.x = THREE.MathUtils.lerp(chassisRef.current.rotation.x, pitch, damp);
     }
@@ -876,4 +856,4 @@ export function F1CarModel({
       </group>
     </group>
   );
-}
+});

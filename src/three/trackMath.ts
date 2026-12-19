@@ -49,22 +49,45 @@ export function createGrandPrixCurve(): THREE.CatmullRomCurve3 {
 }
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const _tPrev = new THREE.Vector3();
+const _tNext = new THREE.Vector3();
+const _deltaT = new THREE.Vector3();
+
+export function createTrackSample(): TrackSample {
+  return {
+    position: new THREE.Vector3(),
+    tangent: new THREE.Vector3(0, 0, -1),
+    right: new THREE.Vector3(1, 0, 0),
+    up: new THREE.Vector3(0, 1, 0),
+    curvature: 0,
+  };
+}
+
+/**
+ * Zero-allocation track sampler for hot 240Hz useFrame loops.
+ */
+export function sampleTrackInto(
+  curve: THREE.CatmullRomCurve3,
+  uRaw: number,
+  out: TrackSample
+): TrackSample {
+  const u = wrapU(uRaw);
+  curve.getPointAt(u, out.position);
+  curve.getTangentAt(u, out.tangent).normalize();
+  out.right.crossVectors(out.tangent, WORLD_UP).normalize();
+  out.up.crossVectors(out.right, out.tangent).normalize();
+
+  const eps = 0.006;
+  curve.getTangentAt(wrapU(u - eps), _tPrev);
+  curve.getTangentAt(wrapU(u + eps), _tNext);
+  _deltaT.subVectors(_tNext, _tPrev);
+  out.curvature = THREE.MathUtils.clamp(_deltaT.dot(out.right) * 8.5, -1.0, 1.0);
+
+  return out;
+}
 
 export function sampleTrack(curve: THREE.CatmullRomCurve3, uRaw: number): TrackSample {
-  const u = wrapU(uRaw);
-  const position = curve.getPointAt(u);
-  const tangent = curve.getTangentAt(u).normalize();
-  const right = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize();
-  const up = new THREE.Vector3().crossVectors(right, tangent).normalize();
-
-  // Signed horizontal curvature estimate for realistic front-wheel steering & chassis roll
-  const eps = 0.006;
-  const tPrev = curve.getTangentAt(wrapU(u - eps));
-  const tNext = curve.getTangentAt(wrapU(u + eps));
-  const deltaT = new THREE.Vector3().subVectors(tNext, tPrev);
-  const curvature = THREE.MathUtils.clamp(deltaT.dot(right) * 8.5, -1.0, 1.0);
-
-  return { position, tangent, right, up, curvature };
+  return sampleTrackInto(curve, uRaw, createTrackSample());
 }
 
 export const GRID_U = 0.025;
@@ -76,6 +99,74 @@ export const START_GANTRY_U = 0.095;
 export function easeInOutCubic(t: number): number {
   const x = THREE.MathUtils.clamp(t, 0, 1);
   return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+export interface RaceScalars {
+  s1Interp: number;
+  s2Interp: number;
+  gap: number;
+}
+
+function sampleSeriesScalar(
+  points: Array<{ value: number | null }>,
+  floatIdx: number
+): number {
+  const len = points.length;
+  if (len === 0) return 0;
+
+  const i0 = THREE.MathUtils.clamp(Math.floor(floatIdx), 0, len - 1);
+  const i1 = THREE.MathUtils.clamp(i0 + 1, 0, len - 1);
+  const frac = THREE.MathUtils.clamp(floatIdx - i0, 0, 1);
+
+  let v0 = points[i0].value;
+  if (v0 === null) {
+    for (let k = i0 - 1; k >= 0; k--) {
+      if (points[k].value !== null) {
+        v0 = points[k].value;
+        break;
+      }
+    }
+    if (v0 === null) {
+      for (let k = i0 + 1; k < len; k++) {
+        if (points[k].value !== null) {
+          v0 = points[k].value;
+          break;
+        }
+      }
+    }
+  }
+
+  let v1 = points[i1].value;
+  if (v1 === null) v1 = v0;
+
+  const n0 = v0 ?? 0;
+  const n1 = v1 ?? n0;
+  return n0 + (n1 - n0) * frac;
+}
+
+/**
+ * Zero-allocation scalar telemetry lookup for 240Hz useFrame loops.
+ */
+export function computeRaceScalarsInto(
+  dataset: MacroDataset | null,
+  stepFloat: number,
+  out: RaceScalars
+): RaceScalars {
+  const s1 = dataset?.series[0];
+  const s2 = dataset?.series[1];
+  const len = dataset?.dates.length ?? 0;
+  if (!dataset || !s1 || len === 0) {
+    out.s1Interp = 0;
+    out.s2Interp = 0;
+    out.gap = 0;
+    return out;
+  }
+  const clampedStep = THREE.MathUtils.clamp(stepFloat, 0, len);
+  const floatIdx = THREE.MathUtils.clamp(clampedStep - 1, 0, len - 1);
+  out.s1Interp = sampleSeriesScalar(s1.points, floatIdx);
+  out.s2Interp = s2 ? sampleSeriesScalar(s2.points, floatIdx) : 0;
+  out.gap = out.s1Interp - out.s2Interp;
+  return out;
 }
 
 function interpolateSeriesValue(
