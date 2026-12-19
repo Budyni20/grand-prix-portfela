@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   AlertCircle,
   Calculator,
@@ -34,7 +35,7 @@ interface AnalyticsDeckProps {
   onRetryApi: () => void;
 }
 
-export function AnalyticsDeck({
+export const AnalyticsDeck = memo(function AnalyticsDeck({
   fullDataset,
   filteredDataset,
   analytics,
@@ -480,4 +481,4 @@ export function AnalyticsDeck({
       )}
     </section>
   );
-}
+});

@@ -13,9 +13,8 @@ import { fetchEurostatDataset } from './data/eurostatApi';
 import { importCsvString, importLocalDataFile, ImportValidationError } from './data/fileImporter';
 import { computeAnalytics, filterDatasetByDateRange } from './data/analytics';
 import { computeRaceTelemetry, easeInOutCubic } from './three/trackMath';
-import { FULL_LAP_DURATION_MS, RaceScene } from './three/RaceScene';
+import { type HudFrameCallback, RaceScene } from './three/RaceScene';
 import { NavbarHUD } from './components/NavbarHUD';
-import { ScrollNarrativeOverlay } from './components/ScrollNarrativeOverlay';
 import { AnalyticsDeck } from './components/AnalyticsDeck';
 
 const PROBA_CSV_TEXT = `data,wskaznik,wartosc,jednostka
@@ -72,23 +71,20 @@ export function App() {
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
-  const [isAutopilot, setIsAutopilot] = useState<boolean>(false);
 
-  // 1 Year = 1 Full Lap: 0 = Start Grid, 1..N = Lap/Year 1..N
+  // 1 Year = 1 Full Lap: 0 = Start Grid, 1..N = Lap/Year 1..N (driven inside RaceScene's 240Hz useFrame)
   const [activeStep, setActiveStep] = useState<number>(0);
-  const [displayStep, setDisplayStep] = useState<number>(0);
   const activeStepRef = useRef<number>(0);
   const stepFloatRef = useRef<number>(0);
-  const isRacingLapRef = useRef<boolean>(false);
+  const isAutoRacingRef = useRef<boolean>(false);
   const gridResetTriggerRef = useRef<number>(0);
+  const hudFrameCallbackRef = useRef<HudFrameCallback | null>(null);
 
   const [isFinishing, setIsFinishing] = useState<boolean>(false);
-  const [finishProgress, setFinishProgress] = useState<number>(0);
   const isFinishingRef = useRef<boolean>(false);
   const [isInDashboard, setIsInDashboard] = useState<boolean>(false);
 
-  // Animation & strict 1-step-per-gesture scroll lock refs
-  const stepAnimRafRef = useRef<number>(0);
+  // Scroll & finish animation refs
   const finishAnimRafRef = useRef<number>(0);
   const pageScrollRafRef = useRef<number>(0);
   const isPageScrollingRef = useRef<boolean>(false);
@@ -101,9 +97,17 @@ export function App() {
     if (ds.dates.length > 0) {
       setStartDate(ds.dates[0]);
       setEndDate(ds.dates[ds.dates.length - 1]);
+      activeStepRef.current = 1;
+      stepFloatRef.current = 1;
+      isAutoRacingRef.current = true;
+      setActiveStep(1);
     } else {
       setStartDate('');
       setEndDate('');
+      activeStepRef.current = 0;
+      stepFloatRef.current = 0;
+      isAutoRacingRef.current = false;
+      setActiveStep(0);
     }
   }, []);
 
@@ -173,14 +177,13 @@ export function App() {
 
   const totalYears = filteredDataset?.dates.length ?? 0;
 
-  // Keep activeStep & displayStep clamped whenever year filter or dataset changes
+  // Keep activeStep clamped whenever year filter or dataset changes
   useEffect(() => {
     if (activeStepRef.current > totalYears) {
       activeStepRef.current = totalYears;
       stepFloatRef.current = totalYears;
-      isRacingLapRef.current = false;
+      isAutoRacingRef.current = totalYears > 0;
       setActiveStep(totalYears);
-      setDisplayStep(totalYears);
     }
   }, [totalYears]);
 
@@ -238,36 +241,24 @@ export function App() {
       cancelAnimationFrame(finishAnimRafRef.current);
       finishAnimRafRef.current = 0;
     }
-    if (stepAnimRafRef.current) {
-      cancelAnimationFrame(stepAnimRafRef.current);
-      stepAnimRafRef.current = 0;
-    }
 
     const startTime = performance.now();
-    isRacingLapRef.current = false;
+    isAutoRacingRef.current = false;
     isPageScrollingRef.current = true;
     lockUntilRef.current = startTime + FINISH_COOLDOWN_MS + 1350;
     isFinishingRef.current = true;
     setIsFinishing(true);
-    setFinishProgress(0);
 
-    let lastSync = startTime;
     const tickFinish = (now: number) => {
       const t = Math.min(1, (now - startTime) / FINISH_COOLDOWN_MS);
       if (t < 1) {
-        if (now - lastSync >= 28) {
-          lastSync = now;
-          setFinishProgress(t);
-        }
         finishAnimRafRef.current = requestAnimationFrame(tickFinish);
       } else {
         finishAnimRafRef.current = 0;
-        setFinishProgress(1);
         const targetY = getPitStopScrollTop();
         animatePageScrollTo(targetY, 1250, () => {
           isFinishingRef.current = false;
           setIsFinishing(false);
-          setFinishProgress(0);
         });
       }
     };
@@ -276,106 +267,45 @@ export function App() {
   }, [animatePageScrollTo, getPitStopScrollTop]);
 
   /**
-   * Pure Linear 1-Year = 1-Full-Lap Transition (NO artificial speed ease-in-out!).
-   * Cars run 1 full lap around the ~485m Grand Prix circuit at steady constant F1 race speed
-   * while displayed telemetry values, delta, car labels & progress bar interpolate smoothly in 1:1 lockstep.
+   * Jumps cleanly to a selected year (1..N) or parks on Start Grid (0).
+   * Once on any year >= 1, RaceScene's 240Hz useFrame advances to the next year every lap.
    */
   const animateToStep = useCallback(
-    (targetStepRaw: number, durationOverrideMs?: number) => {
+    (targetStepRaw: number) => {
       const targetStep = Math.max(0, Math.min(totalYears, Math.round(targetStepRaw)));
 
       if (finishAnimRafRef.current) {
         cancelAnimationFrame(finishAnimRafRef.current);
         finishAnimRafRef.current = 0;
       }
-      if (stepAnimRafRef.current) {
-        cancelAnimationFrame(stepAnimRafRef.current);
-        stepAnimRafRef.current = 0;
-      }
 
       isFinishingRef.current = false;
       setIsFinishing(false);
-      setFinishProgress(0);
 
-      const startVal = stepFloatRef.current;
-      const delta = targetStep - startVal;
       activeStepRef.current = targetStep;
       setActiveStep(targetStep);
 
-      // Returning explicitly to Start Grid resets cars cleanly onto the starting boxes
       if (targetStep === 0) {
-        isRacingLapRef.current = false;
+        isAutoRacingRef.current = false;
         stepFloatRef.current = 0;
-        setDisplayStep(0);
         gridResetTriggerRef.current += 1;
         return;
       }
 
-      if (Math.abs(delta) < 0.001) {
-        stepFloatRef.current = targetStep;
-        isRacingLapRef.current = false;
-        setDisplayStep(targetStep);
-        return;
-      }
-
-      const durationMs = durationOverrideMs ?? FULL_LAP_DURATION_MS;
-      const startTime = performance.now();
-      let lastHudSync = startTime;
-      isRacingLapRef.current = true;
-      // Lock wheel gestures so a hard flick can NEVER skip multiple years
-      lockUntilRef.current = startTime + Math.min(durationMs, 1600);
-
-      const tick = (now: number) => {
-        const elapsed = now - startTime;
-        const t = Math.min(1, elapsed / durationMs);
-        // Pure linear progression synced 1:1 with the constant-speed full lap
-        const nextVal = startVal + delta * t;
-        stepFloatRef.current = nextVal;
-
-        if (t < 1) {
-          if (now - lastHudSync >= 24) {
-            lastHudSync = now;
-            setDisplayStep(nextVal);
-          }
-          stepAnimRafRef.current = requestAnimationFrame(tick);
-        } else {
-          stepFloatRef.current = targetStep;
-          isRacingLapRef.current = false;
-          stepAnimRafRef.current = 0;
-          setDisplayStep(targetStep);
-        }
-      };
-
-      stepAnimRafRef.current = requestAnimationFrame(tick);
+      stepFloatRef.current = targetStep;
+      isAutoRacingRef.current = true;
+      lockUntilRef.current = performance.now() + 320;
     },
     [totalYears]
   );
 
-  const handleJumpToDashboard = useCallback(() => {
-    setIsAutopilot(false);
-    // If user is on the final year inside the 3D stage, play the calm ~2.1s checkered cool-down!
-    if (window.scrollY <= 12 && totalYears > 0 && activeStepRef.current >= totalYears) {
-      triggerFinishAndEnterDashboard();
-    } else {
-      animatePageScrollTo(getPitStopScrollTop(), 1050);
-    }
-  }, [animatePageScrollTo, getPitStopScrollTop, totalYears, triggerFinishAndEnterDashboard]);
-
-  const handleReturnToTrack = useCallback(() => {
-    setIsAutopilot(false);
-    if (finishAnimRafRef.current) {
-      cancelAnimationFrame(finishAnimRafRef.current);
-      finishAnimRafRef.current = 0;
-    }
-    isFinishingRef.current = false;
-    setIsFinishing(false);
-    setFinishProgress(0);
-    animatePageScrollTo(0, 860);
-  }, [animatePageScrollTo]);
+  const handleYearStepChange = useCallback((yearStep: number) => {
+    activeStepRef.current = yearStep;
+    setActiveStep(yearStep);
+  }, []);
 
   const handleJumpToStep = useCallback(
     (step: number) => {
-      setIsAutopilot(false);
       if (window.scrollY > 10) {
         animatePageScrollTo(0, 720);
       }
@@ -387,7 +317,6 @@ export function App() {
   const handleStepYear = useCallback(
     (delta: -1 | 1) => {
       if (totalYears === 0) return;
-      setIsAutopilot(false);
       const current = activeStepRef.current;
       if (delta > 0) {
         if (current >= totalYears) {
@@ -427,6 +356,7 @@ export function App() {
 
       // Case A: Inside the 3D Race Stage -> STRICTLY 1 year (1 lap) per scroll gesture
       if (inRaceStage) {
+        if (totalYears === 0) return;
         e.preventDefault();
 
         if (isPageScrollingRef.current || now < lockUntilRef.current) {
@@ -445,9 +375,6 @@ export function App() {
           return;
         }
 
-        if (totalYears === 0) return;
-
-        setIsAutopilot(false);
         const cur = activeStepRef.current;
 
         if (dir > 0) {
@@ -492,7 +419,6 @@ export function App() {
         return;
       }
 
-      setIsAutopilot(false);
       if (diff > 0) {
         handleStepYear(1);
       } else {
@@ -542,45 +468,10 @@ export function App() {
     triggerFinishAndEnterDashboard,
   ]);
 
-  // Continuous Grand Prix Autopilot: 1 uninterrupted full lap per year, then 2.1s checkered cool-down into Pit-Stop!
+  // Keep auto-racing ref synced cleanly without re-running animation loops
   useEffect(() => {
-    if (!isAutopilot) return;
-    if (totalYears === 0) {
-      setIsAutopilot(false);
-      return;
-    }
-
-    if (window.scrollY > 10) {
-      animatePageScrollTo(0, 620);
-    }
-
-    let timerId = 0;
-    const scheduleNext = () => {
-      const next = activeStepRef.current + 1;
-      if (next > totalYears) {
-        setIsAutopilot(false);
-        triggerFinishAndEnterDashboard();
-        return;
-      }
-      animateToStep(next, FULL_LAP_DURATION_MS);
-      timerId = window.setTimeout(scheduleNext, FULL_LAP_DURATION_MS);
-    };
-
-    timerId = window.setTimeout(scheduleNext, 160);
-
-    return () => {
-      window.clearTimeout(timerId);
-    };
-  }, [animatePageScrollTo, animateToStep, isAutopilot, totalYears, triggerFinishAndEnterDashboard]);
-
-  const handleToggleAutopilot = useCallback(() => {
-    setIsAutopilot((prev) => {
-      if (!prev && activeStepRef.current >= totalYears) {
-        animateToStep(0);
-      }
-      return !prev;
-    });
-  }, [animateToStep, totalYears]);
+    isAutoRacingRef.current = totalYears > 0 && activeStep >= 1 && !isFinishing && !isInDashboard;
+  }, [totalYears, activeStep, isFinishing, isInDashboard]);
 
   const handleResetRange = useCallback(() => {
     if (!fullDataset || fullDataset.dates.length === 0) return;
@@ -590,7 +481,6 @@ export function App() {
 
   useEffect(() => {
     return () => {
-      if (stepAnimRafRef.current) cancelAnimationFrame(stepAnimRafRef.current);
       if (finishAnimRafRef.current) cancelAnimationFrame(finishAnimRafRef.current);
       if (pageScrollRafRef.current) cancelAnimationFrame(pageScrollRafRef.current);
     };
@@ -601,60 +491,49 @@ export function App() {
     [filteredDataset, activeStep]
   );
 
-  const liveTelemetry = useMemo(
-    () => computeRaceTelemetry(filteredDataset, displayStep),
-    [filteredDataset, displayStep]
-  );
-
-  const isSettled = Math.abs(displayStep - activeStep) < 0.015;
-
   return (
     <div className="relative min-h-screen bg-[#09090B] text-zinc-100">
-      {/* Top Broadcast HUD Navigation */}
+      {/* Top-Center Race Clock (Date), Left Compact Dock (Camera Icons + Year) & Right P1/P2 Tower */}
       <NavbarHUD
-        sourceMode={sourceMode}
+        dataset={filteredDataset}
+        activeStep={activeStep}
+        hudFrameCallbackRef={hudFrameCallbackRef}
+        isFinishing={isFinishing}
+        isHidden={isInDashboard}
         cameraMode={cameraMode}
-        isAutopilot={isAutopilot}
-        isInDashboard={isInDashboard}
-        onToggleAutopilot={handleToggleAutopilot}
         onCameraModeChange={setCameraMode}
-        onReturnToTrack={handleReturnToTrack}
-        onJumpToDashboard={handleJumpToDashboard}
+        onJumpToStep={handleJumpToStep}
+        onStepYear={handleStepYear}
       />
 
-      {/* Full-Viewport 100vh 3D Grand Prix Stage (1 Year = 1 Full Lap + ~1,400 Spectators) */}
+      {/* Full-Viewport 100vh 3D Grand Prix Stage (VSync-locked 1-Lap = 1-Year) */}
       <section id="race-stage" className="relative h-screen w-full overflow-hidden bg-[#060910]">
         <div className="absolute inset-0 z-10">
           <WebGLErrorBoundary>
             <RaceScene
               dataset={filteredDataset}
               stepFloatRef={stepFloatRef}
-              isRacingLapRef={isRacingLapRef}
+              isAutoRacingRef={isAutoRacingRef}
               isFinishingRef={isFinishingRef}
               gridResetTriggerRef={gridResetTriggerRef}
+              hudFrameCallbackRef={hudFrameCallbackRef}
+              onYearStepChange={handleYearStepChange}
               cameraMode={cameraMode}
               activeStep={activeStep}
               targetTelemetry={targetTelemetry}
-              liveTelemetry={liveTelemetry}
-              isSettled={isSettled}
               isFinishing={isFinishing}
+              isPaused={isInDashboard}
             />
           </WebGLErrorBoundary>
         </div>
-
-        <ScrollNarrativeOverlay
-          dataset={filteredDataset}
-          targetTelemetry={targetTelemetry}
-          liveTelemetry={liveTelemetry}
-          activeStep={activeStep}
-          displayStep={displayStep}
-          isSettled={isSettled}
-          isFinishing={isFinishing}
-          finishProgress={finishProgress}
-          isHidden={isInDashboard}
-          onJumpToStep={handleJumpToStep}
-          onStepYear={handleStepYear}
-          onJumpToDashboard={handleJumpToDashboard}
+        {/* Zero-cost CSS radial vignette replacing heavy WebGL postprocessing pass */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-20"
+          style={{
+            background:
+              'radial-gradient(ellipse at center, transparent 58%, rgba(6, 9, 16, 0.55) 100%)',
+          }}
         />
       </section>
 
