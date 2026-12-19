@@ -1,0 +1,251 @@
+{
+  "info": {
+    "_postman_id": "a7e29c14-4d88-4c4b-9e6a-2f93b018e511",
+    "name": "Grand Prix Portfela — Eurostat API (Polska: HPI vs HICP 2015-2025)",
+    "description": "Udokumentowana kolekcja Postmana dla Zadania 2 (dashboard makroekonomiczny Polski).\n\nŹródło: Eurostat Dissemination API v1.0 (JSON-stat 2.0, brak klucza API, CORS: Access-Control-Allow-Origin: *).\nKraj: Polska (geo=PL)\nOkres: 2015–2025 (częstotliwość roczna)\nWskaźnik 1: Ceny mieszkań HPI — dataset prc_hpi_a (purchase=TOTAL, unit=RCH_A_AVG, jednostka: %)\nWskaźnik 2: Inflacja HICP — dataset prc_hicp_aind (coicop=CP00, unit=RCH_A_AVG, jednostka: %)\n\nPorównanie z plikiem CSV (data/polska_mieszkania_vs_inflacja_2015_2025.csv): wartości wspólnej obserwacji dla 2024 r. są identyczne w arkuszu i API (HPI = 15.0%, HICP = 3.7%, realna przewaga = +11.3 p.p.).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Ceny mieszkań w Polsce (Eurostat HPI — prc_hpi_a, 2015–2025)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status HTTP wynosi 200 OK', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "",
+              "pm.test('Nagłówek CORS pozwala na wywołanie z GitHub Pages (Access-Control-Allow-Origin: *)', function () {",
+              "    pm.response.to.have.header('Access-Control-Allow-Origin');",
+              "    pm.expect(pm.response.headers.get('Access-Control-Allow-Origin')).to.eql('*');",
+              "});",
+              "",
+              "const json = pm.response.json();",
+              "",
+              "pm.test('Struktura JSON-stat 2.0 zawiera dimension.time oraz value', function () {",
+              "    pm.expect(json).to.be.an('object');",
+              "    pm.expect(json).to.have.property('value');",
+              "    pm.expect(json).to.have.nested.property('dimension.time.category.index');",
+              "    pm.expect(json).to.have.property('updated');",
+              "});",
+              "",
+              "pm.test('Wartość dla 2024 r. jest liczbą w realistycznym zakresie i zgadza się z arkuszem CSV (15.0%)', function () {",
+              "    const idx2024 = json.dimension.time.category.index['2024'];",
+              "    pm.expect(idx2024).to.not.be.undefined;",
+              "    const val2024 = json.value[String(idx2024)];",
+              "    pm.expect(val2024).to.be.a('number');",
+              "    pm.expect(val2024).to.be.within(-30, 50);",
+              "    pm.expect(val2024).to.eql(15);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hpi_a?geo=PL&purchase=TOTAL&unit=RCH_A_AVG&sinceTimePeriod=2015",
+          "protocol": "https",
+          "host": [
+            "ec",
+            "europa",
+            "eu"
+          ],
+          "path": [
+            "eurostat",
+            "api",
+            "dissemination",
+            "statistics",
+            "1.0",
+            "data",
+            "prc_hpi_a"
+          ],
+          "query": [
+            {
+              "key": "geo",
+              "value": "PL",
+              "description": "Kod kraju ISO/Eurostat: PL = Polska"
+            },
+            {
+              "key": "purchase",
+              "value": "TOTAL",
+              "description": "Zakres rynku: TOTAL = rynek pierwotny i wtórny łącznie"
+            },
+            {
+              "key": "unit",
+              "value": "RCH_A_AVG",
+              "description": "Jednostka: średnioroczna stopa zmiany (%)"
+            },
+            {
+              "key": "sinceTimePeriod",
+              "value": "2015",
+              "description": "Rok początkowy szeregu czasowego"
+            }
+          ]
+        },
+        "description": "Pobiera roczną dynamikę indeksu cen mieszkań (House Price Index) dla Polski od 2015 r.\nPola odpowiedzi:\n- `dimension.time.category.index`: mapa rok -> indeks liczbowy (np. \"2024\": 9)\n- `value`: mapa indeks -> wartość średniorocznej zmiany w % (np. \"9\": 15.0)\n- `updated`: data ostatniej aktualizacji zbioru w bazie Eurostat."
+      },
+      "response": [
+        {
+          "name": "Przykładowa odpowiedź 200 OK (Polska HPI 2015–2025)",
+          "originalRequest": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hpi_a?geo=PL&purchase=TOTAL&unit=RCH_A_AVG&sinceTimePeriod=2015"
+            }
+          },
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "key": "Access-Control-Allow-Origin",
+              "value": "*"
+            }
+          ],
+          "body": "{\"version\":\"2.0\",\"class\":\"dataset\",\"label\":\"House price index - annual data\",\"source\":\"ESTAT\",\"updated\":\"2026-10-01T11:00:00+0200\",\"value\":{\"0\":1.5,\"1\":1.9,\"2\":3.9,\"3\":6.6,\"4\":8.7,\"5\":10.5,\"6\":9.2,\"7\":11.8,\"8\":8.8,\"9\":15.0,\"10\":4.9},\"id\":[\"freq\",\"purchase\",\"unit\",\"geo\",\"time\"],\"size\":[1,1,1,1,11],\"dimension\":{\"freq\":{\"label\":\"Time frequency\",\"category\":{\"index\":{\"A\":0},\"label\":{\"A\":\"Annual\"}}},\"purchase\":{\"label\":\"Purchases\",\"category\":{\"index\":{\"TOTAL\":0},\"label\":{\"TOTAL\":\"Total\"}}},\"unit\":{\"label\":\"Unit of measure\",\"category\":{\"index\":{\"RCH_A_AVG\":0},\"label\":{\"RCH_A_AVG\":\"Annual average rate of change\"}}},\"geo\":{\"label\":\"Geopolitical entity (reporting)\",\"category\":{\"index\":{\"PL\":0},\"label\":{\"PL\":\"Poland\"}}},\"time\":{\"label\":\"Time\",\"category\":{\"index\":{\"2015\":0,\"2016\":1,\"2017\":2,\"2018\":3,\"2019\":4,\"2020\":5,\"2021\":6,\"2022\":7,\"2023\":8,\"2024\":9,\"2025\":10},\"label\":{\"2015\":\"2015\",\"2016\":\"2016\",\"2017\":\"2017\",\"2018\":\"2018\",\"2019\":\"2019\",\"2020\":\"2020\",\"2021\":\"2021\",\"2022\":\"2022\",\"2023\":\"2023\",\"2024\":\"2024\",\"2025\":\"2025\"}}}},\"extension\":{\"lang\":\"EN\",\"description\":\"<p>The House Price Index (HPI) shows price changes of residential properties purchased by households. Available data units in this dataset (total, newly built, and existing dwellings) include the annual average index based on 2025=100 and 2015=100, and the annual average rate of change.</p>\",\"id\":\"PRC_HPI_A\",\"agencyId\":\"ESTAT\",\"version\":\"1.0\",\"datastructure\":{\"id\":\"PRC_HPI_A\",\"agencyId\":\"ESTAT\",\"version\":\"42.0\"},\"annotation\":[{\"type\":\"CREATED\",\"date\":\"2013-03-25T15:00:11+0100\"},{\"type\":\"DISSEMINATION_DOI_XML\",\"title\":\"<adms:identifier xmlns:adms=\\\"http://www.w3.org/ns/adms#\\\" xmlns:skos=\\\"http://www.w3.org/2004/02/skos/core.html\\\" xmlns:dct=\\\"http://purl.org/dc/terms/\\\" xmlns:rdf=\\\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\\\"><adms:Identifier rdf:about=\\\"https://doi.org/10.2908/PRC_HPI_A\\\"><skos:notation rdf:datatype=\\\"http://purl.org/spar/datacite/doi\\\">10.2908/PRC_HPI_A</skos:notation><dct:creator rdf:resource=\\\"http://publications.europa.eu/resource/authority/corporate-body/ESTAT\\\"/><dct:issued rdf:datatype=\\\"http://www.w3.org/2001/XMLSchema#date\\\">2023-01-19</dct:issued></adms:Identifier></adms:identifier>\"},{\"type\":\"DISSEMINATION_OBJECT_TYPE\",\"title\":\"DATASET\"},{\"type\":\"DISSEMINATION_TIMESTAMP_DATA\",\"date\":\"2026-10-01T11:00:00+0200\"},{\"type\":\"DISSEMINATION_TIMESTAMP_GLOBAL\",\"date\":\"2026-12-02T23:00:00+0100\"},{\"type\":\"DISSEMINATION_TIMESTAMP_PLANNED\",\"date\":\"2026-12-02T23:00:00+0100\"},{\"type\":\"ESMS_HTML\",\"title\":\"Explanatory texts (metadata)\",\"href\":\"https://ec.europa.eu/eurostat/cache/metadata/en/prc_hpi_esms.htm\"},{\"type\":\"ESMS_SDMX\",\"title\":\"Explanatory texts (metadata)\",\"href\":\"https://ec.europa.eu/eurostat/api/dissemination/files?file=metadata/prc_hpi_esms.sdmx.zip\"},{\"type\":\"OBS_COUNT\",\"title\":\"5958\"},{\"type\":\"OBS_PERIOD_OVERALL_LATEST\",\"title\":\"2025\"},{\"type\":\"OBS_PERIOD_OVERALL_OLDEST\",\"title\":\"2005\"},{\"type\":\"SOURCE_INSTITUTIONS\",\"text\":\"Eurostat\"},{\"type\":\"UPDATE_DATA\",\"date\":\"2026-10-01T11:00:00+0200\"},{\"type\":\"UPDATE_STRUCTURE\",\"date\":\"2026-07-02T11:00:00+0200\"}],\"positions-with-no-data\":{\"freq\":[],\"purchase\":[],\"unit\":[],\"geo\":[],\"time\":[]}}}"
+        }
+      ]
+    },
+    {
+      "name": "2. Inflacja HICP w Polsce (Eurostat — prc_hicp_aind, 2015–2025)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status HTTP wynosi 200 OK', function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "",
+              "pm.test('Nagłówek CORS pozwala na wywołanie z GitHub Pages (Access-Control-Allow-Origin: *)', function () {",
+              "    pm.response.to.have.header('Access-Control-Allow-Origin');",
+              "    pm.expect(pm.response.headers.get('Access-Control-Allow-Origin')).to.eql('*');",
+              "});",
+              "",
+              "const json = pm.response.json();",
+              "",
+              "pm.test('Struktura JSON-stat 2.0 zawiera dimension.time oraz value', function () {",
+              "    pm.expect(json).to.be.an('object');",
+              "    pm.expect(json).to.have.property('value');",
+              "    pm.expect(json).to.have.nested.property('dimension.time.category.index');",
+              "});",
+              "",
+              "pm.test('Wartości dla 2022 (13.2%) i 2024 (3.7%) są liczbami i zgadzają się z CSV', function () {",
+              "    const idx2022 = json.dimension.time.category.index['2022'];",
+              "    const idx2024 = json.dimension.time.category.index['2024'];",
+              "    const val2022 = json.value[String(idx2022)];",
+              "    const val2024 = json.value[String(idx2024)];",
+              "    pm.expect(val2022).to.be.a('number').and.to.be.within(-10, 40);",
+              "    pm.expect(val2024).to.be.a('number').and.to.be.within(-10, 40);",
+              "    pm.expect(val2022).to.eql(13.2);",
+              "    pm.expect(val2024).to.eql(3.7);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_aind?geo=PL&coicop=CP00&unit=RCH_A_AVG&sinceTimePeriod=2015",
+          "protocol": "https",
+          "host": [
+            "ec",
+            "europa",
+            "eu"
+          ],
+          "path": [
+            "eurostat",
+            "api",
+            "dissemination",
+            "statistics",
+            "1.0",
+            "data",
+            "prc_hicp_aind"
+          ],
+          "query": [
+            {
+              "key": "geo",
+              "value": "PL",
+              "description": "Kod kraju ISO/Eurostat: PL = Polska"
+            },
+            {
+              "key": "coicop",
+              "value": "CP00",
+              "description": "Kategoria koszyka: CP00 = wszystkie towary i usługi (All-items HICP)"
+            },
+            {
+              "key": "unit",
+              "value": "RCH_A_AVG",
+              "description": "Jednostka: średnioroczna stopa zmiany (%)"
+            },
+            {
+              "key": "sinceTimePeriod",
+              "value": "2015",
+              "description": "Rok początkowy szeregu czasowego"
+            }
+          ]
+        },
+        "description": "Pobiera średnioroczną inflację HICP (koszyk ogółem CP00) dla Polski od 2015 r.\nPola odpowiedzi:\n- `dimension.time.category.index`: mapa rok -> indeks liczbowy\n- `value`: mapa indeks -> średnioroczna inflacja w % (np. 2022: 13.2, 2024: 3.7, 2025: 3.3)\n- `updated`: znacznik czasu ostatniej aktualizacji danych Eurostat."
+      },
+      "response": [
+        {
+          "name": "Przykładowa odpowiedź 200 OK (Polska HICP 2015–2025)",
+          "originalRequest": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_aind?geo=PL&coicop=CP00&unit=RCH_A_AVG&sinceTimePeriod=2015"
+            }
+          },
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "key": "Access-Control-Allow-Origin",
+              "value": "*"
+            }
+          ],
+          "body": "{\"version\":\"2.0\",\"class\":\"dataset\",\"label\":\"HICP - annual data (average index and rate of change) (1996-2025)\",\"source\":\"ESTAT\",\"updated\":\"2026-02-06T23:00:00+0100\",\"value\":{\"0\":-0.7,\"1\":-0.2,\"2\":1.6,\"3\":1.2,\"4\":2.1,\"5\":3.7,\"6\":5.2,\"7\":13.2,\"8\":10.9,\"9\":3.7,\"10\":3.3},\"id\":[\"freq\",\"unit\",\"coicop\",\"geo\",\"time\"],\"size\":[1,1,1,1,11],\"dimension\":{\"freq\":{\"label\":\"Time frequency\",\"category\":{\"index\":{\"A\":0},\"label\":{\"A\":\"Annual\"}}},\"unit\":{\"label\":\"Unit of measure\",\"category\":{\"index\":{\"RCH_A_AVG\":0},\"label\":{\"RCH_A_AVG\":\"Annual average rate of change\"}}},\"coicop\":{\"label\":\"Classification of individual consumption by purpose (COICOP)\",\"category\":{\"index\":{\"CP00\":0},\"label\":{\"CP00\":\"All-items HICP\"}}},\"geo\":{\"label\":\"Geopolitical entity (reporting)\",\"category\":{\"index\":{\"PL\":0},\"label\":{\"PL\":\"Poland\"}}},\"time\":{\"label\":\"Time\",\"category\":{\"index\":{\"2015\":0,\"2016\":1,\"2017\":2,\"2018\":3,\"2019\":4,\"2020\":5,\"2021\":6,\"2022\":7,\"2023\":8,\"2024\":9,\"2025\":10},\"label\":{\"2015\":\"2015\",\"2016\":\"2016\",\"2017\":\"2017\",\"2018\":\"2018\",\"2019\":\"2019\",\"2020\":\"2020\",\"2021\":\"2021\",\"2022\":\"2022\",\"2023\":\"2023\",\"2024\":\"2024\",\"2025\":\"2025\"}}}},\"extension\":{\"lang\":\"EN\",\"description\":\"<p>The Harmonised Index of Consumer Prices (HICP) measures price changes of various consumer goods and services over time (inflation). This dataset&nbsp;comprises:&nbsp;&nbsp;</p><ul><li>the average index, which is the average of the monthly HICP indices in a calendar year, and&nbsp;&nbsp;</li><li>the annual average rate of change, which is the average of the monthly consumer price indices over a calendar year compared to the average of the monthly consumer price indices over the previous calendar year</li></ul><p>Please note that this dataset is discontinued and replaced by <a href=\\\"https://ec.europa.eu/eurostat/databrowser/bookmark/f7a8b7e0-9b0e-4652-a82b-ad4ffc058b1b?lang=en&amp;createdAt=2026-05-20T13:25:22Z\\\" rel=\\\"noopener noreferrer\\\" target=\\\"_blank\\\">prc_hicp_ainr</a></p>\",\"id\":\"PRC_HICP_AIND\",\"agencyId\":\"ESTAT\",\"version\":\"1.0\",\"datastructure\":{\"id\":\"PRC_HICP_AIND\",\"agencyId\":\"ESTAT\",\"version\":\"59.0\"},\"annotation\":[{\"type\":\"CREATED\",\"date\":\"2015-11-16T10:20:47+0100\"},{\"type\":\"DISSEMINATION_DOI_XML\",\"title\":\"<adms:identifier xmlns:adms=\\\"http://www.w3.org/ns/adms#\\\" xmlns:skos=\\\"http://www.w3.org/2004/02/skos/core.html\\\" xmlns:dct=\\\"http://purl.org/dc/terms/\\\" xmlns:rdf=\\\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\\\"><adms:Identifier rdf:about=\\\"https://doi.org/10.2908/PRC_HICP_AIND\\\"><skos:notation rdf:datatype=\\\"http://purl.org/spar/datacite/doi\\\">10.2908/PRC_HICP_AIND</skos:notation><dct:creator rdf:resource=\\\"http://publications.europa.eu/resource/authority/corporate-body/ESTAT\\\"/><dct:issued rdf:datatype=\\\"http://www.w3.org/2001/XMLSchema#date\\\">2023-01-23</dct:issued></adms:Identifier></adms:identifier>\"},{\"type\":\"DISSEMINATION_EXPLANATORY_LINK\",\"title\":\"text-category\",\"href\":\"https://ec.europa.eu/eurostat/databrowser-backend/api/public/explanatory-notes/get/Info_note_HICP_COICOP18_20260128.pdf\",\"text\":\"Information note\"},{\"type\":\"DISSEMINATION_EXPLANATORY_LINK\",\"title\":\"text-category\",\"href\":\"https://ec.europa.eu/eurostat/databrowser-backend/api/public/explanatory-notes/get/Info_note_HICP_COICOP18_20260128.pdf\"},{\"type\":\"DISSEMINATION_EXPLANATORY_LINK\",\"title\":\"text-category\",\"href\":\"https://ec.europa.eu/eurostat/databrowser-backend/api/public/explanatory-notes/get/Info_note_HICP_COICOP18_20260128.pdf\"},{\"type\":\"DISSEMINATION_OBJECT_TYPE\",\"title\":\"DATASET\"},{\"type\":\"DISSEMINATION_TIMESTAMP_DATA\",\"date\":\"2026-02-06T23:00:00+0100\"},{\"type\":\"DISSEMINATION_TIMESTAMP_GLOBAL\",\"date\":\"2026-05-20T23:00:00+0200\"},{\"type\":\"DISSEMINATION_TIMESTAMP_PLANNED\",\"date\":\"2026-05-20T23:00:00+0200\"},{\"type\":\"ESMS_HTML\",\"title\":\"Explanatory texts (metadata)\",\"href\":\"https://ec.europa.eu/eurostat/cache/metadata/en/prc_hicp_esms.htm\"},{\"type\":\"ESMS_SDMX\",\"title\":\"Explanatory texts (metadata)\",\"href\":\"https://ec.europa.eu/eurostat/api/dissemination/files?file=metadata/prc_hicp_esms.sdmx.zip\"},{\"type\":\"OBS_COUNT\",\"title\":\"602162\"},{\"type\":\"OBS_PERIOD_OVERALL_LATEST\",\"title\":\"2025\"},{\"type\":\"OBS_PERIOD_OVERALL_OLDEST\",\"title\":\"1996\"},{\"type\":\"SOURCE_INSTITUTIONS\",\"text\":\"Eurostat\"},{\"type\":\"UPDATE_DATA\",\"date\":\"2026-02-06T23:00:00+0100\"},{\"type\":\"UPDATE_STRUCTURE\",\"date\":\"2026-01-19T11:00:00+0100\"}],\"positions-with-no-data\":{\"freq\":[],\"unit\":[],\"coicop\":[],\"geo\":[],\"time\":[]}}}"
+        }
+      ]
+    }
+  ]
+}
