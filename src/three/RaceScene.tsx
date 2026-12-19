@@ -35,8 +35,8 @@ const CarTagSprite = memo(function CarTagSprite({
 }) {
   const { canvas, texture } = useMemo(() => {
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 96;
+    c.width = 768;
+    c.height = 144;
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.minFilter = THREE.LinearFilter;
@@ -58,16 +58,15 @@ const CarTagSprite = memo(function CarTagSprite({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Measure text to size the pill tightly around the label
-    ctx.font = '700 32px "JetBrains Mono", "Inter", system-ui, sans-serif';
+    // Measure text to size the pill tightly around the label (1.5x HiDPI crispness)
+    ctx.font = '700 48px "JetBrains Mono", "Inter", system-ui, sans-serif';
     const textW = ctx.measureText(text).width;
-    const pillW = Math.min(w - 16, Math.max(180, textW + 72));
-    const pillH = 62;
+    const pillW = Math.min(w - 24, Math.max(270, textW + 108));
+    const pillH = 92;
     const x = (w - pillW) / 2;
     const y = (h - pillH) / 2;
-    const r = 16;
+    const r = 24;
 
-    // Dark translucent pill background
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.lineTo(x + pillW - r, y);
@@ -82,13 +81,13 @@ const CarTagSprite = memo(function CarTagSprite({
 
     ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
     ctx.fill();
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 3.5;
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.stroke();
 
     // Team color dot
     ctx.beginPath();
-    ctx.arc(x + 26, h / 2, 7.5, 0, Math.PI * 2);
+    ctx.arc(x + 39, h / 2, 11, 0, Math.PI * 2);
     ctx.fillStyle = accentColor;
     ctx.fill();
 
@@ -96,7 +95,7 @@ const CarTagSprite = memo(function CarTagSprite({
     ctx.fillStyle = '#F8FAFC';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, x + 44, h / 2 + 1);
+    ctx.fillText(text, x + 66, h / 2 + 1.5);
 
     texture.needsUpdate = true;
   }, [canvas, texture, text, accentColor]);
@@ -607,7 +606,7 @@ export const RaceScene = memo(function RaceScene({ isPaused, ...directorProps }:
   return (
     <Canvas
       frameloop={isPaused ? 'never' : 'always'}
-      dpr={1}
+      dpr={[1, 2]}
       camera={{ position: [0, 3.0, 56], fov: 48, near: 0.2, far: 650 }}
       gl={{
         antialias: true,
